@@ -81,6 +81,7 @@ class WrenPlugin(private val activity: Activity) : Plugin(activity) {
   }
 
   override fun onResume() {
+    HealthWork.reconcile(activity)
     WrenNotify.foreground = true
     WrenService.wake()
   }

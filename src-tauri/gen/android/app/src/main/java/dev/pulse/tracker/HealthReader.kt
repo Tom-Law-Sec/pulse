@@ -1,6 +1,7 @@
 package dev.pulse.tracker
 
 import android.app.Activity
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.health.connect.*
@@ -26,7 +27,7 @@ class HealthPrivacyActivity : Activity() {
     setContentView(android.widget.TextView(this).apply {
       setPadding(56,180,56,48)
       textSize=18f
-      text="Pulse · Health Connect\n\nPulse reads steps, heart rate, exercise sessions and active calories from your selected provider while open. It stores daily values and workout summaries locally. If you have paired a hub, imported data syncs there and is available to Wren. Pulse does not write to Health Connect.\n\nTo stop, choose Disconnect in Workouts → Watch & imports, or revoke access in Android Health Connect. Disconnecting leaves previous imports in place."
+      text="Pulse · Health Connect\n\nPulse reads steps, heart rate, exercise sessions and active calories from your selected provider while open or with optional background access. It stores daily values and workout summaries locally. If you have paired a hub, imported data syncs there and is available to Wren. Pulse does not write to Health Connect.\n\nTo stop, choose Disconnect in Workouts → Watch & imports, or revoke access in Android Health Connect. Disconnecting leaves previous imports in place."
     })
   }
 }
@@ -38,7 +39,7 @@ internal fun healthProvider(source:String):String? = when(source) {
 }
 
 @RequiresApi(34)
-internal class HealthReader(private val activity:Activity) {
+internal class HealthReader(private val activity:Context) {
   private val prefs=activity.getSharedPreferences("health-source", Activity.MODE_PRIVATE)
   private val permissions=listOf("STEPS","HEART_RATE","ACTIVE_CALORIES_BURNED","EXERCISE")
     .map { "android.permission.health.READ_"+it }
@@ -48,8 +49,13 @@ internal class HealthReader(private val activity:Activity) {
   suspend fun run(action:String, invoke:Invoke) {
     var source=prefs.getString("source","").orEmpty()
     val reply=JSObject()
-    fun finish(status:String) { invoke.resolve(reply.put("source",source).put("status",status)) }
+    fun finish(status:String) {
+      reply.put("background", HealthWork.state(activity))
+      reply.put("checked",prefs.getLong("checked",0))
+      invoke.resolve(reply.put("source",source).put("status",status))
+    }
     if (action=="off") {
+      HealthWork.stop(activity)
       prefs.edit().remove("source").apply()
       source=""
       return finish("off")
@@ -60,15 +66,27 @@ internal class HealthReader(private val activity:Activity) {
       reply.put("grants",granted.size)
       if(action=="settings") activity.startActivity(Intent("android.health.connect.action.HEALTH_HOME_SETTINGS"))
       if(healthProvider(action)!=null) {
+        if(source != action) HealthWork.stop(activity)
         source=action
         prefs.edit().putString("source",source).apply()
         if(granted.size < permissions.size) {
-          activity.requestPermissions((permissions-granted.toSet()).toTypedArray(),7245)
-          return finish("permission")
+          (activity as MainActivity).requestHealthAccess((permissions-granted.toSet()).toTypedArray())
+          val count=permissions.count { activity.checkSelfPermission(it)==PackageManager.PERMISSION_GRANTED }
+          reply.put("grants",count)
+          return finish(if (count>0) "linked" else "permission")
         }
       }
       val pkg=healthProvider(source) ?: return finish("off")
+      if(action=="pause") HealthWork.stop(activity)
       if(granted.isEmpty()) return finish("permission")
+      if(action=="enable" && HealthWork.supported(activity)) {
+        prefs.edit().putBoolean("enabled",true).apply()
+        if(HealthWork.state(activity)=="permission") {
+          (activity as MainActivity).requestHealthAccess(arrayOf(HealthWork.ACCESS))
+        }
+        HealthWork.reconcile(activity)
+      }
+      if(action=="status") HealthWork.reconcile(activity)
       if(action!="sync" && action!="auto") return finish("linked")
       if(running) return finish("busy")
       if(!WrenNotify.foreground) return finish("background")
@@ -80,6 +98,22 @@ internal class HealthReader(private val activity:Activity) {
       } finally { running=false }
     } catch (_: SecurityException) { finish("permission") }
       catch (_: Exception) { finish("error") }
+  }
+
+  suspend fun backgroundRead():Boolean {
+    val source=prefs.getString("source","").orEmpty()
+    val pkg=healthProvider(source) ?: return true
+    val granted=permissions.filter { activity.checkSelfPermission(it)==PackageManager.PERMISSION_GRANTED }
+    if(granted.isEmpty() || HealthWork.state(activity)!="on") return true
+    val summary=JSONObject().put("source",source)
+    withTimeoutOrNull(30000) { collect(pkg,granted,summary) } ?: return false
+    currentCoroutineContext().ensureActive()
+    if(prefs.getString("source","")!=source || HealthWork.state(activity)!="on") return true
+    if(!WrenBridge.importHealth(WrenNotify.dataDir(activity),summary.toString(),
+        WrenNotify.token(activity).orEmpty())) return false
+    if(prefs.getString("source","")==source && HealthWork.state(activity)=="on")
+      prefs.edit().putLong("checked",System.currentTimeMillis()).apply()
+    return true
   }
 
   private suspend fun <T:Record> read(type:Class<T>,pkg:String,start:Instant,end:Instant):List<T> {
@@ -105,7 +139,7 @@ internal class HealthReader(private val activity:Activity) {
     return result
   }
 
-  private suspend fun collect(pkg:String, granted:List<String>, reply:JSObject) {
+  private suspend fun collect(pkg:String, granted:List<String>, reply:JSONObject) {
     val zone=ZoneId.systemDefault()
     val now=Instant.now()
     val today=now.atZone(zone).toLocalDate()

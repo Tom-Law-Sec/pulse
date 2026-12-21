@@ -150,6 +150,73 @@ pub fn card_state(dir: &str, token: &str, card: &str) -> String {
     .to_string()
 }
 
+/// Android WorkManager may start without a Tauri screen. Never create a
+/// replacement database or race a restore or another hub sync.
+fn import_health(dir: &str, payload: &str, token: &str) -> bool {
+    let Ok(_slot) = crate::hub_cmd::SYNC_SLOT.try_lock() else {
+        return false;
+    };
+    let path = Path::new(dir).join("pulse.db");
+    if !path.is_file() {
+        return false;
+    }
+    let Ok(snapshot) = serde_json::from_str::<crate::health_connect::Snapshot>(payload) else {
+        return false;
+    };
+    let Ok(mut db) = pulse_core::Db::open(&path) else {
+        return false;
+    };
+    if snapshot.commit(&mut db).is_err() {
+        return false;
+    }
+    // Local import succeeds even offline. The normal sync cursors retain pending rows.
+    if !token.is_empty()
+        && let Ok(c) = client(dir, token)
+    {
+        let db = Mutex::new(db);
+        if pulse_core::hub_client::hub_pending(&db).unwrap_or(false) {
+            tauri::async_runtime::block_on(async {
+                let _ = tokio::time::timeout(
+                    std::time::Duration::from_secs(45),
+                    pulse_core::hub_client::hub_sync(&db, &c),
+                )
+                .await;
+            });
+        }
+    }
+    true
+}
+
+#[test]
+fn background_health_import_without_a_screen_or_hub() {
+    let folder = std::env::temp_dir().join(format!(
+        "pulse-health-{}-{}",
+        std::process::id(),
+        chrono::Utc::now().timestamp_micros()
+    ));
+    std::fs::create_dir(&folder).unwrap();
+    let dir = folder.to_str().unwrap();
+    let payload = r#"{"source":"samsung","days":[{"date":"2026-12-21","steps":1289}]}"#;
+    let path = folder.join("pulse.db");
+    assert!(!import_health(dir, payload, ""));
+    assert!(!path.exists());
+    drop(pulse_core::Db::open(&path).unwrap());
+    assert!(!import_health(dir, "{}", ""));
+    assert!(import_health(dir, payload, ""));
+    assert!(import_health(dir, payload, ""));
+    let day = "2026-12-21".parse().unwrap();
+    assert_eq!(
+        pulse_core::Db::open(&path)
+            .unwrap()
+            .health_day(day)
+            .unwrap()
+            .steps,
+        Some(1289)
+    );
+    std::fs::remove_file(path).unwrap();
+    std::fs::remove_dir(folder).unwrap();
+}
+
 /// Done / Not yet / Snooze / reply from a notification.
 pub fn answer(dir: &str, token: &str, id: i64, action: &str, text: Option<String>) -> String {
     let a = WrenAnswer {
@@ -182,6 +249,22 @@ mod jni_glue {
         env.new_string(v)
             .map(|j| j.into_raw())
             .unwrap_or(std::ptr::null_mut())
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_dev_pulse_tracker_WrenBridge_importHealth(
+        mut env: JNIEnv,
+        _: JClass,
+        dir: JString,
+        payload: JString,
+        token: JString,
+    ) -> jboolean {
+        let (d, p, t) = (
+            s(&mut env, &dir),
+            s(&mut env, &payload),
+            s(&mut env, &token),
+        );
+        std::panic::catch_unwind(|| super::import_health(&d, &p, &t)).unwrap_or(false) as jboolean
     }
 
     #[unsafe(no_mangle)]

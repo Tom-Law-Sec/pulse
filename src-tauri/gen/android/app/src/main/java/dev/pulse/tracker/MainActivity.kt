@@ -5,11 +5,32 @@ import android.graphics.Color
 import android.os.Bundle
 import android.view.View
 import androidx.activity.SystemBarStyle
+import androidx.activity.result.contract.ActivityResultContracts
+import kotlinx.coroutines.CompletableDeferred
 import androidx.activity.enableEdgeToEdge
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 
 class MainActivity : TauriActivity() {
+  private var healthPrompt: CompletableDeferred<Unit>? = null
+  private val healthAccess = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
+    healthPrompt?.complete(Unit)
+    healthPrompt = null
+  }
+
+  // Read the system's actual grants after the dialog closes, including partial grants.
+  suspend fun requestHealthAccess(names: Array<String>) {
+    check(healthPrompt == null)
+    val result = CompletableDeferred<Unit>()
+    healthPrompt = result
+    try {
+      healthAccess.launch(names)
+      result.await()
+    } finally {
+      if (healthPrompt === result) healthPrompt = null
+    }
+  }
+
   override fun onStop() {
     WatchHeart.release(this)
     super.onStop()

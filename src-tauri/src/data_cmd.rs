@@ -200,6 +200,9 @@ pub async fn backup_pick(app: AppHandle) -> Result<Option<BackupInfo>, String> {
 
 /// Runs `f` with the sync slot held, so no sync writes into a database being swapped.
 fn without_sync<T>(app: &AppHandle, f: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
+    let _slot = crate::hub_cmd::SYNC_SLOT
+        .try_lock()
+        .map_err(|_| "Sync in progress. Try again shortly.")?;
     let flag = app.state::<SyncState>();
     if !flag.claim() {
         return Err("A calendar sync is running. Try again in a moment.".into());

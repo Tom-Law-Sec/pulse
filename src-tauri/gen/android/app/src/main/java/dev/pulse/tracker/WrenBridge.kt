@@ -9,6 +9,7 @@ object WrenBridge {
     System.loadLibrary("pulse_app_lib")
   }
 
+  @JvmStatic external fun importHealth(dir: String, payload: String, token: String): Boolean
   @JvmStatic external fun paired(dir: String): Boolean
   /** Blocks until the next message (the stream stays open between calls). */
   @JvmStatic external fun listen(dir: String, token: String, after: Long): String

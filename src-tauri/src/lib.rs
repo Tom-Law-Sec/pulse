@@ -197,7 +197,6 @@ pub fn run() {
             app.manage(workouts_cmd::GbAutoState::default());
             app.manage(workouts_cmd::MediaState::default());
             app.manage(calendar_cmd::SyncState::default());
-            app.manage(hub_cmd::HubSyncState::default());
             app.manage(hub_cmd::HubTick::default());
             app.manage(wren_cmd::WrenFeed::default());
             Ok(())

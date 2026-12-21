@@ -8,7 +8,6 @@ use pulse_core::hub_client::{
     HubClient, HubError, hub_pending, hub_sync, is_secret_key, parse_pairing,
 };
 use pulse_types::{HubStatus, SyncConflictEntry};
-use std::sync::atomic::{AtomicBool, Ordering};
 use tauri::{AppHandle, Manager, State};
 use tauri_plugin_scanner::{Mode, ScannerExt};
 use tauri_plugin_secrets::SecretsExt;
@@ -20,8 +19,7 @@ const LAST_ERR: &str = "hub.last_error";
 pub(crate) const TOKEN: &str = "hub.token";
 
 /// One hub sync at a time.
-#[derive(Default)]
-pub struct HubSyncState(AtomicBool);
+pub(crate) static SYNC_SLOT: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 /// When `hub_tick` last synced, whether that failed, and the settings last sent.
 #[derive(Default)]
@@ -244,15 +242,13 @@ async fn sync_once(app: &AppHandle) -> Result<(HubStatus, u32), String> {
     let Some(c) = client(app)? else {
         return Ok((status(app)?, 0));
     };
-    let flag = app.state::<HubSyncState>();
-    if flag.0.swap(true, Ordering::SeqCst) {
+    let Ok(_slot) = SYNC_SLOT.try_lock() else {
         return Ok((status(app)?, 0));
-    }
+    };
     let res = {
         let db = app.state::<DbState>();
         hub_sync(&db, &c).await
     };
-    flag.0.store(false, Ordering::SeqCst);
     let mut pulled = 0;
     match res {
         Ok(r) => {

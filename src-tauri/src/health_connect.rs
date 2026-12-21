@@ -10,6 +10,8 @@ pub(crate) struct Snapshot {
     pub source: String,
     pub status: String,
     pub grants: usize,
+    pub background: String,
+    pub checked: i64,
     pub days: Vec<Day>,
     pub sessions: Vec<Session>,
 }
@@ -31,6 +33,22 @@ pub(crate) struct Session {
     kcal: Option<f64>,
 }
 impl Snapshot {
+    pub fn commit(&self, db: &mut pulse_core::Db) -> Result<usize, String> {
+        let name = match self.source.as_str() {
+            "samsung" => "Samsung Health",
+            "garmin" => "Garmin Connect",
+            _ => return Err("Choose a health source.".into()),
+        };
+        let data = self.data();
+        if data.activities.is_empty() && data.daily_steps.is_empty() && data.health.is_empty() {
+            return Ok(0);
+        }
+        let r = db
+            .gb_commit(&data, name, pulse_core::Source::Import)
+            .map_err(|e| e.to_string())?;
+        Ok(r.added + r.step_days + r.health_days)
+    }
+
     pub fn data(&self) -> GbData {
         let mut data = GbData {
             devices: 1,

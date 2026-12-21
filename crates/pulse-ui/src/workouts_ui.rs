@@ -1702,6 +1702,14 @@ fn HealthConnectCard() -> impl IntoView {
     };
     request("status");
     let linked = move || state.with(|v| matches!(v["source"].as_str(), Some("samsung" | "garmin")));
+    // Permission prompts and Android Settings return to the same mounted screen.
+    let handle = window_event_listener(leptos::ev::focus, move |_| {
+        if busy.try_get_untracked() == Some(false) {
+            request("status");
+        }
+    });
+    on_cleanup(move || handle.remove());
+    let background = move || state.with(|v| v["background"].as_str() == Some("on"));
     view! {
         <Card title="Health Connect">
             <p class="t-sm muted">"Keep your watch paired with its app. Allow that app to write to Health Connect, then pick one source below. Pulse reads steps, heart rate, active calories and workouts from today and yesterday. Paired hubs share imported data with Wren."</p>
@@ -1716,7 +1724,7 @@ fn HealthConnectCard() -> impl IntoView {
                         if v["days"]==0 && count==0 {format!("{name} · No recent records. Check sharing in both apps.")}
                         else {format!("{name} · {count} workouts found · {grants}/4 permissions")}
                     },
-                    Some("linked")=>format!("{name} · Checks every minute while Pulse is open"),
+                    Some("linked")=>format!("{name} · Checks every minute while open"),
                     Some("off")=>"Choose a source".into(),
                     Some("busy")=>"Sync in progress".into(),
                     Some(_)=>"Cannot read Health Connect. Check permissions and retry.".into(),
@@ -1733,6 +1741,21 @@ fn HealthConnectCard() -> impl IntoView {
                         <Button busy=busy.into() on_click=Callback::new(move |_|request("sync"))>"Sync now"</Button>
                         <Button variant=Variant::Ghost on_click=Callback::new(move |_|request("off"))>"Disconnect"</Button>
                     </div>
+                    <h3>"Background sync"</h3>
+                    <p class="t-sm muted" role="status">{move ||state.with(|v|{
+                        let last=v["checked"].as_i64().filter(|n|*n>0)
+                            .and_then(chrono::DateTime::from_timestamp_millis)
+                            .map(|t|t.with_timezone(&Local).format("%a %H:%M").to_string());
+                        match v["background"].as_str(){
+                            Some("on") =>format!("On · {}. Android schedules checks about every 15 minutes and may delay them.",last.map(|s|format!("Last checked {s}")).unwrap_or_else(||"Waiting for first check".into())),
+                            Some("permission")=>"Allow background access in Health Connect → App permissions → Pulse → Additional access.".into(),
+                            Some("unsupported")=>"This phone needs an Android Health Connect update for background access.".into(),
+                            _=>"Check while Pulse is closed, about every 15 minutes. Paired devices also run normal hub sync.".into()
+                        }
+                    })}</p>
+                    {move ||state.with(|v|v["background"]!="unsupported").then(|| view!{
+                        <Button variant=Variant::Secondary on_click=Callback::new(move |_|request(if untrack(background) {"pause"} else {"enable"}))>{move||if background() {"Turn off background sync"}else{"Enable background sync"}}</Button>
+                    })}
                 })}
                 <Button variant=Variant::Ghost on_click=Callback::new(move |_|request("settings"))>"Health Connect settings"</Button>
             })}
