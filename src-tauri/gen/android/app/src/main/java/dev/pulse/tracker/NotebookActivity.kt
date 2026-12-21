@@ -37,7 +37,7 @@ class NotebookActivity : ComponentActivity() {
     enableEdgeToEdge(SystemBarStyle.dark(Color.TRANSPARENT), SystemBarStyle.dark(Color.TRANSPARENT))
     super.onCreate(savedInstanceState)
     val start = Uri.parse(intent.getStringExtra(EXTRA_URL) ?: "")
-    if ((start.scheme != "https" && start.scheme != "http") || start.host.isNullOrEmpty()) {
+    if (start.scheme != "https" || start.userInfo != null || start.host.isNullOrEmpty()) {
       finish()
       return
     }
@@ -48,11 +48,14 @@ class NotebookActivity : ComponentActivity() {
       domStorageEnabled = true
       allowFileAccess = false
       allowContentAccess = false
+      mixedContentMode = android.webkit.WebSettings.MIXED_CONTENT_NEVER_ALLOW
       if (Build.VERSION.SDK_INT >= 26) safeBrowsingEnabled = false // no URL lookups to Google
     }
     w.webViewClient = object : WebViewClient() {
       override fun shouldOverrideUrlLoading(view: WebView, req: WebResourceRequest): Boolean {
+        if (req.url.scheme != "https" || req.url.userInfo != null || req.url.host.isNullOrEmpty()) return true
         if (sameOrigin(req.url, start)) return false
+        if (!req.isForMainFrame || !req.hasGesture()) return true
         try {
           startActivity(Intent(Intent.ACTION_VIEW, req.url).addCategory(Intent.CATEGORY_BROWSABLE))
         } catch (_: Exception) {

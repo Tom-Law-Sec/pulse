@@ -1,0 +1,219 @@
+#!/usr/bin/env python3
+"""Install and manage a single-user Pulse hub. No root or public listener."""
+import argparse
+import getpass
+import ipaddress
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+import warnings
+
+HOME = Path.home()
+ROOT = HOME / ".local/share/pulse-server"
+CONFIG = ROOT / "config"
+DATA = ROOT / "data"
+PROVIDERS = CONFIG / "providers"
+BINARY = ROOT / "pulse-hub"
+COMMAND = HOME / ".local/bin/pulse-server"
+UNIT = HOME / ".config/systemd/user/pulse-server.service"
+NETWORK = ipaddress.IPv4Network("100.64.0.0/10")
+VENDORS = ("openai", "claude", "gemini")
+STAMP = "# Managed by pulse-server v1\n"
+
+
+def vpn_ip(address):
+    ip = ipaddress.IPv4Address(address)
+    if ip not in NETWORK or ip in (NETWORK.network_address, NETWORK.broadcast_address):
+        raise ValueError("Choose this server's VPN IPv4 address in 100.64.0.0/10")
+    return str(ip)
+
+
+def discover():
+    info = subprocess.check_output(["ip", "-j", "-4", "addr", "show", "up"])
+    return sorted({a["local"] for device in json.loads(info) for a in device["addr_info"]
+                   if ipaddress.IPv4Address(a["local"]) in NETWORK})
+
+
+def private(path):
+    path.mkdir(parents=True, mode=0o700, exist_ok=True)
+    st = path.lstat()
+    if path.is_symlink() or st.st_uid != os.getuid() or st.st_mode & 0o077:
+        raise ValueError("Use a private directory owned by this account (0700): " + str(path))
+
+
+def atomic(path, content, mode=0o600):
+    if path.is_symlink():
+        raise ValueError("Refusing to replace a symlink")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as tmp:
+        tmp.write(content)
+        tmp.flush()
+        os.fsync(tmp.fileno())
+    try:
+        os.chmod(tmp.name, mode)
+        os.replace(tmp.name, path)
+    finally:
+        Path(tmp.name).unlink(missing_ok=True)
+
+
+def service(*args):
+    subprocess.run(["systemctl", "--user", *args], check=True)
+
+
+def unit(address, cloud):
+    bind = vpn_ip(address)
+    extra = " --cloud-dir %h/.local/share/pulse-server/config/providers" if cloud else ""
+    return STAMP + f"""[Unit]
+Description=Pulse private sync
+After=network.target
+
+[Service]
+Type=simple
+ExecStart=%h/.local/share/pulse-server/pulse-hub serve --data %h/.local/share/pulse-server/data --bind {bind}:8870{extra}
+UMask=0077
+NoNewPrivileges=yes
+LimitCORE=0
+Restart=on-failure
+RestartSec=10
+TimeoutStopSec=30
+
+[Install]
+WantedBy=default.target
+"""
+
+
+def configure(address):
+    if UNIT.exists() and not UNIT.read_text().startswith(STAMP):
+        raise ValueError("Existing unmanaged pulse-server.service. Refusing to replace it.")
+    cloud = any((PROVIDERS / vendor).is_file() for vendor in VENDORS)
+    atomic(UNIT, unit(address, cloud).encode())
+    service("daemon-reload")
+    service("enable", UNIT.name)
+    service("restart", UNIT.name)
+    for _ in range(30):
+        try:
+            with socket.create_connection((address, 8870), timeout=1):
+                if (DATA / "tls/cert.der").is_file():
+                    service("is-active", UNIT.name)
+                    return
+        except OSError:
+            pass
+        time.sleep(1)
+    raise ValueError("Hub did not start. Check journalctl --user -u pulse-server and your VPN.")
+
+
+def command_bytes(path):
+    return path.read_bytes().replace(b"\r\n", b"\n")
+
+
+def install(address):
+    repo = Path(__file__).resolve().parents[1]
+    if not (repo / "crates/pulse-hub/Cargo.toml").is_file():
+        raise ValueError("Run install from the downloaded repository")
+    if not UNIT.exists():
+        with socket.socket() as test:
+            try:
+                test.bind((address,8870))
+            except OSError as exc:
+                raise ValueError("VPN port 8870 is unavailable. Leave any existing hub intact.") from exc
+    if COMMAND.exists() and not command_bytes(COMMAND).startswith(b"#!/usr/bin/env python3\n\"\"\"Install and manage a single-user Pulse hub."):
+        raise ValueError("Unrelated command already installed")
+    if UNIT.exists() and not UNIT.read_text().startswith(STAMP):
+        raise ValueError("Unmanaged service exists")
+    subprocess.run(["systemctl", "--user", "show", "-p", "Version"], stdout=subprocess.DEVNULL, check=True)
+    target = repo / "target"
+    subprocess.run(["nice", "-n", "10", "cargo", "build", "--release", "--locked",
+                    "--target-dir", str(target), "-j", "2", "-p", "pulse-hub"], cwd=repo, check=True)
+    for path in (ROOT, DATA, CONFIG, PROVIDERS):
+        private(path)
+    if BINARY.is_file():
+        atomic(ROOT / "pulse-hub.previous", BINARY.read_bytes(), 0o700)
+    atomic(BINARY, (target / "release/pulse-hub").read_bytes(), 0o700)
+    atomic(COMMAND, command_bytes(Path(__file__)), 0o700)
+    atomic(CONFIG / "address", (address + "\n").encode())
+    configure(address)
+    print("Ready. Run ~/.local/bin/pulse-server pair in a private terminal.")
+
+
+def provider(vendor, model):
+    if not re.fullmatch(r"[a-zA-Z0-9._-]{1,100}", model):
+        raise ValueError("Enter a model ID from your provider, not a URL")
+    if not sys.stdin.isatty():
+        raise ValueError("A private terminal is required")
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", getpass.GetPassWarning)
+        key = getpass.getpass("Provider API key (hidden): ")
+    if not re.fullmatch(r"[!-~]{1,3500}", key):
+        raise ValueError("Invalid key format")
+    atomic(PROVIDERS / vendor, (model + "\n" + key + "\n").encode())
+
+
+def main():
+    os.umask(0o077)
+    parser = argparse.ArgumentParser(description=__doc__)
+    commands = parser.add_subparsers(dest="action", required=True)
+    for name in ("check", "install"):
+        commands.add_parser(name).add_argument("--ip", help="VPN IPv4 on this machine")
+    for name in ("pair", "devices", "status"):
+        commands.add_parser(name)
+    commands.add_parser("revoke").add_argument("device")
+    add = commands.add_parser("provider")
+    add.add_argument("vendor", choices=VENDORS)
+    add.add_argument("model")
+    commands.add_parser("disable").add_argument("vendor", choices=VENDORS)
+    args = parser.parse_args()
+    if sys.platform != "linux" or os.getuid() == 0:
+        raise ValueError("Run as a regular Linux user with a user systemd session")
+    if args.action in ("install", "check"):
+        for tool in ("cargo", "rustc", "cc", "ip", "systemctl", "nice"):
+            if not shutil.which(tool):
+                raise ValueError("Missing prerequisite: " + tool)
+        addresses = discover()
+        if not args.ip and len(addresses) != 1:
+            raise ValueError("Connect your VPN and choose its address with --ip")
+        address = vpn_ip(args.ip or addresses[0])
+        if address not in addresses:
+            raise ValueError("That VPN address is not assigned to an active interface")
+        if args.action == "check":
+            service("show", "-p", "Version")
+            print("Prerequisites and VPN address found. No changes made.")
+        else:
+            install(address)
+        return
+    address = vpn_ip((CONFIG / "address").read_text().strip())
+    if args.action == "status":
+        service("is-active", UNIT.name)
+        print("Configured providers:", ", ".join(v for v in VENDORS if (PROVIDERS/v).is_file()) or "none")
+    elif args.action in ("provider", "disable"):
+        private(PROVIDERS)
+        if args.action == "provider":
+            provider(args.vendor, args.model)
+        else:
+            (PROVIDERS / args.vendor).unlink(missing_ok=True)
+        configure(address)
+        print("Updated. Open the model picker in a Pulse chat.")
+    else:
+        cmd = [str(BINARY), args.action, "--data", str(DATA)]
+        if args.action == "pair":
+            if not sys.stdout.isatty():
+                raise ValueError("Show pairing codes only on a private terminal")
+            service("is-active", UNIT.name)
+            cmd += ["--url", f"https://{address}:8870/"]
+        elif args.action == "revoke":
+            import uuid
+            cmd.append(str(uuid.UUID(args.device)))
+        subprocess.run(cmd, check=True)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (OSError, ValueError, subprocess.CalledProcessError, getpass.GetPassWarning) as exc:
+        sys.exit(f"Setup stopped. {exc}")

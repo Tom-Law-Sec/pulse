@@ -862,7 +862,7 @@ fn ops_propose_in_tools_list() {
     let propose = list.iter().find(|t| t["name"] == "ops.propose").unwrap();
     let d = propose["description"].as_str().unwrap();
     for part in [
-        "media-i9",
+        "media-server",
         "NO TAP",
         "NEEDS A TAP",
         "Pulse and Vela",

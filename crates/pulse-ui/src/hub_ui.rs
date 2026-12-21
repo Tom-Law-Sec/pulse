@@ -121,6 +121,7 @@ pub fn HubScreen() -> impl IntoView {
         ipc::call0::<Vec<SyncConflictEntry>>("hub_conflicts")
     });
     let pair = move |c: String| {
+        code.set(String::new());
         busy.set(true);
         error.set(None);
         spawn_local(async move {
@@ -132,7 +133,6 @@ pub fn HubScreen() -> impl IntoView {
             busy.set(false);
             match r {
                 Ok(s) => {
-                    code.set(String::new());
                     hub.0.set(Some(s));
                     ctx.refresh.update(|n| *n += 1);
                 }
@@ -162,13 +162,13 @@ pub fn HubScreen() -> impl IntoView {
                     view! {
                         <Card title="Pair with Wren's hub">
                             <div class="stack">
-                                <p class="t-sm muted">"The hub runs on your server and keeps a copy of your Pulse data for Wren. Pulse talks to it only over NetBird, and only after pairing."</p>
-                                <p class="t-sm muted">"On the server, run " <code>"pulse-hub pair"</code> ". It shows a QR code that works once, for 10 minutes."</p>
+                                <p class="t-sm muted">"The hub runs on your server and keeps a copy of your Pulse data for Wren. Pair only with your own server on your private VPN. Pairing shares your tracker data with that server."</p>
+                                <p class="t-sm muted">"On the server, run " <code>"pulse-server pair"</code> ". It shows a QR code that works once, for 10 minutes."</p>
                                 <TextField label="This phone's name" value=name hint="Shown in the hub's device list."/>
                                 <Button busy=busy.into() on_click=Callback::new(scan)>"Scan pairing code"</Button>
                                 <div class="field">
                                     <label for="hub-code">"Or paste the code"</label>
-                                    <input id="hub-code" autocomplete="off" autocapitalize="off" spellcheck="false"
+                                    <input id="hub-code" type="password" autocomplete="off" autocapitalize="off" spellcheck="false"
                                         placeholder="pulse-hub:1?…"
                                         prop:value=move || code.get() on:input=move |e| code.set(event_target_value(&e))/>
                                 </div>

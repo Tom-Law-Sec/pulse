@@ -1,5 +1,4 @@
-//! Loopback listener for `capri-mediad`, the media-server monitor. It stands in for the retired
-//! Capri app's internal API: a new incident becomes a phone message and a turn for Wren. Results of
+//! Optional loopback listener for media incidents. Results of
 //! Hermes's own jobs come in here too, behind the same token.
 
 use crate::conversations::{JobResult, file_result};

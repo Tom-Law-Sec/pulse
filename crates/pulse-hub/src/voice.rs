@@ -1,5 +1,5 @@
 //! Speech to text and read-aloud, through a voice service on this machine (`--voice`): an
-//! OpenAI-style audio API, `hearth-voice` on home-server.
+//! OpenAI-style audio API, `voice-service` on home-server.
 //!
 //! Recordings and spoken text pass through memory only: never on disk, never in the log.
 
@@ -136,7 +136,7 @@ impl Voice {
 
     /// Wren's voice saying `text` (already speakable): mime type and audio.
     async fn tts(&self, text: &str) -> Result<(String, Bytes), ApiError> {
-        let body = json!({ "input": text, "voice": "capri" }).to_string();
+        let body = json!({ "input": text, "voice": "default" }).to_string();
         self.ask("/v1/audio/speech", "application/json", body.into())
             .await
     }

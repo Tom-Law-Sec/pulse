@@ -11,6 +11,7 @@
 pub mod ada;
 pub mod caldav;
 pub mod chat;
+mod cloud;
 pub mod conversations;
 pub mod events;
 pub mod files;
@@ -876,10 +877,13 @@ impl Store {
         let n = now();
         let exp = (chrono::Utc::now() + chrono::Duration::minutes(PAIR_TTL_MIN))
             .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
-        self.conn.execute(
+        let tx = self.conn.unchecked_transaction()?;
+        tx.execute("UPDATE pair_codes SET deleted_at=?1,updated_at=?1 WHERE deleted_at IS NULL AND used_at IS NULL",[&n])?;
+        tx.execute(
             "INSERT INTO pair_codes (code_hash, expires_at, created_at, updated_at) VALUES (?1, ?2, ?3, ?3)",
             params![sha256_hex(&code), exp, n],
         )?;
+        tx.commit()?;
         Ok(code)
     }
 
@@ -991,6 +995,10 @@ fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 /// The hub's certificate and key (DER), made on first run. The key file is 0600.
 pub fn load_or_make_cert(p: &Paths) -> Result<(Vec<u8>, Vec<u8>), String> {
     if p.cert().exists() && p.key().exists() {
+        caldav::private_file(&p.key())?;
+        if !p.key().symlink_metadata().is_ok_and(|m| m.is_file()) {
+            return Err("Expected a regular TLS key file".into());
+        }
         let c = std::fs::read(p.cert()).map_err(|e| e.to_string())?;
         let k = std::fs::read(p.key()).map_err(|e| e.to_string())?;
         return Ok((c, k));
@@ -1179,6 +1187,9 @@ fn internal<E: std::fmt::Display>(e: E) -> ApiError {
 }
 
 fn auth(hub: &Hub, h: &HeaderMap) -> Result<String, ApiError> {
+    if h.get_all("authorization").iter().count() != 1 {
+        return Err(err(StatusCode::UNAUTHORIZED, "unauthorized"));
+    }
     let token = h
         .get("authorization")
         .and_then(|v| v.to_str().ok())
@@ -1219,7 +1230,7 @@ async fn pair(
             .map_err(internal)?;
         match got {
             Some((device_id, token)) => {
-                eprintln!("pulse-hub: paired device {device_id}");
+                eprintln!("pulse-hub: device paired");
                 Ok(Json(PairReply {
                     device_id,
                     token,
@@ -1471,7 +1482,7 @@ pub fn router(hub: Arc<Hub>) -> Router {
     ));
     Router::new()
         .merge(shared)
-        .route("/v1/pair", post(pair))
+        .route("/v1/pair", post(pair).layer(DefaultBodyLimit::max(2048)))
         .route("/v1/health", get(health))
         .route("/v1/sync/push", post(push))
         .route("/v1/sync/pull", get(pull))
@@ -1488,6 +1499,15 @@ pub fn router(hub: Arc<Hub>) -> Router {
             "/v1/ops/stop",
             get(ops::stop_get_route).post(ops::stop_route),
         )
+        .layer(axum::middleware::map_response(
+            |mut response: axum::response::Response| async move {
+                response.headers_mut().insert(
+                    axum::http::header::CACHE_CONTROL,
+                    axum::http::HeaderValue::from_static("no-store"),
+                );
+                response
+            },
+        ))
         .layer(DefaultBodyLimit::max(MAX_BODY))
         .with_state(hub)
 }
@@ -1495,22 +1515,31 @@ pub fn router(hub: Arc<Hub>) -> Router {
 /// Accepts TLS connections until the process ends.
 pub async fn serve(listener: tokio::net::TcpListener, tls: tokio_rustls::TlsAcceptor, app: Router) {
     use hyper_util::rt::{TokioExecutor, TokioIo};
+    let slots = Arc::new(tokio::sync::Semaphore::new(64));
     loop {
         let Ok((tcp, _)) = listener.accept().await else {
             tokio::time::sleep(Duration::from_millis(100)).await;
             continue;
         };
+        let Ok(permit) = slots.clone().try_acquire_owned() else {
+            continue;
+        };
         let (tls, app) = (tls.clone(), app.clone());
         tokio::spawn(async move {
+            let _permit = permit;
             let Ok(Ok(stream)) =
                 tokio::time::timeout(Duration::from_secs(10), tls.accept(tcp)).await
             else {
                 return;
             };
             let svc = hyper_util::service::TowerToHyperService::new(app);
-            let _ = hyper_util::server::conn::auto::Builder::new(TokioExecutor::new())
-                .serve_connection(TokioIo::new(stream), svc)
-                .await;
+            let server = hyper_util::server::conn::auto::Builder::new(TokioExecutor::new());
+            // Bound idle and streaming sessions. The app reconnects streams with its cursor.
+            let _ = tokio::time::timeout(
+                Duration::from_secs(1800),
+                server.serve_connection(TokioIo::new(stream), svc),
+            )
+            .await;
         });
     }
 }

@@ -21,11 +21,11 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-const DEFAULT_BIND: &str = "100.64.0.10:8870";
+const DEFAULT_BIND: &str = "127.0.0.1:8870";
 
 fn usage() -> ! {
     eprintln!(
-        "usage: pulse-hub serve|pair|devices|revoke|notify|import-ics [--data DIR] [--bind ADDR] [--url URL] [--kind KIND] [--wren-socket PATH] [--caldav FILE] [--finance TOKEN_FILE] [--hermes URL --hermes-key FILE] [--execd SOCKET] [--stop-flag FILE] [--auto-approve] [--monitor] [--voice URL [--voice-key FILE]] [--vela-bind ADDR --vela-auth URL --vela-owner ID] [--quiet-hours 03:00-07:00] [--itinerary 07:00] [--daily-reset 04:00 [--shared-memory]] [--calendar NAME] [DEVICE_ID | TITLE BODY | ICS_FILE]"
+        "usage: pulse-hub serve|pair|devices|revoke|notify|import-ics [--data DIR] [--bind ADDR] [--url URL] [--kind KIND] [--wren-socket PATH] [--caldav FILE] [--finance TOKEN_FILE] [--hermes URL --hermes-key FILE | --cloud-dir DIR] [--execd SOCKET] [--stop-flag FILE] [--auto-approve] [--monitor] [--voice URL [--voice-key FILE]] [--vela-bind ADDR --vela-auth URL --vela-owner ID] [--quiet-hours 03:00-07:00] [--itinerary 07:00] [--daily-reset 04:00 [--shared-memory]] [--calendar NAME] [DEVICE_ID | TITLE BODY | ICS_FILE]"
     );
     std::process::exit(2)
 }
@@ -60,6 +60,7 @@ async fn main() {
         (default_dir(), DEFAULT_BIND.to_string(), None, Vec::new());
     let mut kind = "checkin".to_string();
     let mut wren_socket: Option<PathBuf> = None;
+    let mut cloud_dir: Option<PathBuf> = None;
     let mut caldav: Option<PathBuf> = None;
     let mut finance: Option<PathBuf> = None;
     let (mut hermes, mut hermes_key): (Option<String>, Option<PathBuf>) = (None, None);
@@ -68,7 +69,7 @@ async fn main() {
     let mut daily_reset: Option<String> = None;
     let mut share = false;
     let mut calendar = "Google".to_string();
-    let mut execd = PathBuf::from(pulse_hub::ops::EXECD);
+    let mut execd = PathBuf::new();
     let mut stop_flag = PathBuf::from(pulse_hub::ops::STOP_FLAG);
     let (mut auto_approve, mut monitor) = (false, false);
     let (mut media_bind, mut media_token): (Option<String>, Option<std::path::PathBuf>) =
@@ -86,6 +87,9 @@ async fn main() {
             "--url" => url = Some(args.next().unwrap_or_else(|| usage())),
             "--kind" => kind = args.next().unwrap_or_else(|| usage()),
             "--calendar" => calendar = args.next().unwrap_or_else(|| usage()),
+            "--cloud-dir" => {
+                cloud_dir = Some(args.next().map(PathBuf::from).unwrap_or_else(|| usage()))
+            }
             "--caldav" => caldav = Some(args.next().map(PathBuf::from).unwrap_or_else(|| usage())),
             "--quiet-hours" => quiet = Some(args.next().unwrap_or_else(|| usage())),
             "--daily-reset" => daily_reset = Some(args.next().unwrap_or_else(|| usage())),
@@ -117,11 +121,34 @@ async fn main() {
             _ => rest.push(a),
         }
     }
+    if (auto_approve || monitor) && execd.as_os_str().is_empty() {
+        fail("Specify --execd explicitly for automation");
+    }
+    if execd.as_os_str().is_empty() {
+        execd = dir.join("disabled-executor.sock");
+    }
+    if cmd == "serve" {
+        let addr = bind
+            .parse::<std::net::SocketAddrV4>()
+            .unwrap_or_else(|_| fail("Use a private VPN IPv4 address and port"));
+        let [a, b, ..] = addr.ip().octets();
+        if !(addr.ip().is_loopback() || a == 100 && (64..128).contains(&b)) || addr.port() == 0 {
+            fail("The hub must bind to loopback or a private VPN address in 100.64.0.0/10");
+        }
+    }
     let mut mk = std::fs::DirBuilder::new();
     mk.recursive(true);
     #[cfg(unix)]
     std::os::unix::fs::DirBuilderExt::mode(&mut mk, 0o700); // the hub's data is private
     mk.create(&dir).unwrap_or_else(|e| fail(e));
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let m = dir.symlink_metadata().unwrap_or_else(|e| fail(e));
+        if !m.is_dir() || m.permissions().mode() & 0o077 != 0 {
+            fail("Use a private data directory (mode 0700)");
+        }
+    }
     let p = Paths { dir };
     let store = || Store::open(&p.store()).unwrap_or_else(|e| fail(e));
     match cmd.as_str() {
@@ -159,15 +186,33 @@ async fn main() {
                 (None, Some(_)) => fail("--voice-key needs --voice"),
             }
             let hub = Arc::new(hub);
-            match (hermes, hermes_key) {
-                (Some(url), Some(key)) => {
-                    pulse_hub::caldav::private_file(&key).unwrap_or_else(|e| fail(e));
-                    let h = pulse_hub::hermes::Hermes::new(&url, &key).unwrap_or_else(|e| fail(e));
-                    let _ = hub.chat.set(pulse_hub::chat::spawn(hub.clone(), h));
-                    eprintln!("pulse-hub: Wren chat via {url}");
+            if let Some(dir) = cloud_dir {
+                if hermes.is_some()
+                    || hermes_key.is_some()
+                    || daily_reset.is_some()
+                    || monitor
+                    || auto_approve
+                    || share
+                {
+                    fail(
+                        "Direct cloud chat cannot be combined with Hermes, automatic operations, monitoring or nightly processing",
+                    );
                 }
-                (None, None) => eprintln!("pulse-hub: Wren chat off (no --hermes)"),
-                _ => fail("--hermes and --hermes-key go together"),
+                let h = pulse_hub::hermes::Hermes::cloud_only(&dir).unwrap_or_else(|e| fail(e));
+                let _ = hub.chat.set(pulse_hub::chat::spawn(hub.clone(), h));
+                eprintln!("pulse-hub: optional text-only providers enabled");
+            } else {
+                match (hermes, hermes_key) {
+                    (Some(url), Some(key)) => {
+                        pulse_hub::caldav::private_file(&key).unwrap_or_else(|e| fail(e));
+                        let h =
+                            pulse_hub::hermes::Hermes::new(&url, &key).unwrap_or_else(|e| fail(e));
+                        let _ = hub.chat.set(pulse_hub::chat::spawn(hub.clone(), h));
+                        eprintln!("pulse-hub: Wren chat via {url}");
+                    }
+                    (None, None) => eprintln!("pulse-hub: Wren chat off (no --hermes)"),
+                    _ => fail("--hermes and --hermes-key go together"),
+                }
             }
             pulse_hub::ops::sweep_interrupted(&hub).await;
             pulse_hub::ops::spawn_auto(hub.clone());
@@ -281,8 +326,14 @@ async fn main() {
             }
         }
         "pair" => {
-            let (cert, _) = load_or_make_cert(&p).unwrap_or_else(|e| fail(e));
-            let url = url.unwrap_or_else(|| format!("https://{DEFAULT_BIND}/"));
+            let url = url.unwrap_or_else(|| {
+                fail("Specify --url https://VPN-IP:8870/ or use pulse-server pair")
+            });
+            let cert =
+                std::fs::read(p.cert()).unwrap_or_else(|_| fail("Start the hub before pairing"));
+            let sample = pairing_uri(&url, &fingerprint(&cert), "A");
+            pulse_core::hub_client::parse_pairing(&sample)
+                .unwrap_or_else(|_| fail("Invalid VPN pairing address"));
             let code = store().new_pair_code().unwrap_or_else(|e| fail(e));
             let uri = pairing_uri(&url, &fingerprint(&cert), &code);
             let qr = qrcode::QrCode::new(uri.as_bytes())

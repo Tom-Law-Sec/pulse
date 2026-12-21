@@ -69,8 +69,8 @@ fn store(hub: &Hub) -> std::sync::MutexGuard<'_, crate::Store> {
 
 fn host_text(h: Host) -> &'static str {
     match h {
-        Host::ServerHp => "home-server",
-        Host::MediaServer => "media-server (media-i9)",
+        Host::HomeServer => "home-server",
+        Host::MediaServer => "media-server",
     }
 }
 

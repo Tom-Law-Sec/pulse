@@ -13,3 +13,27 @@
 /plugins/*/android/build/
 /plugins/*/android/.tauri/
 build.log
+
+# Local deployment and signing material
+.claude/
+*.log
+*.db
+*.db-shm
+*.db-wal
+*.sqlite*
+*.pem
+*.der
+*.key
+**/keystore.properties
+**/signing.properties
+**/.kotlin/
+*.apk
+*.aab
+*.p12
+*.pfx
+/pulse-server-data/
+/CLAUDE.md
+/DECISIONS.md
+/FINAL_REPORT.md
+/PHASE3_REPORT.md
+__pycache__/

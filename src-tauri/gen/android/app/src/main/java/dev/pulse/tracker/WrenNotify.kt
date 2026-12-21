@@ -165,6 +165,7 @@ object WrenNotify {
     val input = RemoteInput.Builder(KEY_REPLY).setLabel("Reply to Wren").build()
     val b = NotificationCompat.Builder(ctx, channelFor(m, if (m.kind == "reminder" || approval) CH_REMINDERS else CH_CHECKINS))
       .setSmallIcon(R.drawable.ic_wren)
+      .setVisibility(NotificationCompat.VISIBILITY_SECRET)
       .setGroup(GROUP)
       .setStyle(style)
       .setShortcutId(SHORTCUT)

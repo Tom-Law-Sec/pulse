@@ -59,25 +59,19 @@ pub fn pairing_uri(url: &str, fingerprint: &str, code: &str) -> String {
     format!("pulse-hub:1?u={url}&f={fingerprint}&c={code}")
 }
 
-pub fn parse_pairing(s: &str) -> Result<Pairing, HubError> {
-    let bad = || HubError::Invalid("That isn't a Pulse hub pairing code.".into());
-    let q = s.trim().strip_prefix("pulse-hub:1?").ok_or_else(bad)?;
-    let (mut url, mut fp, mut code) = (None, None, None);
-    for part in q.split('&') {
-        match part.split_once('=') {
-            Some(("u", v)) => url = Some(v.to_string()),
-            Some(("f", v)) => fp = Some(v.to_ascii_lowercase()),
-            Some(("c", v)) => code = Some(v.to_ascii_uppercase()),
-            _ => return Err(bad()),
-        }
-    }
-    let (url, fingerprint, code) = (
-        url.ok_or_else(bad)?,
-        fp.ok_or_else(bad)?,
-        code.ok_or_else(bad)?,
-    );
-    let u = reqwest::Url::parse(&url).map_err(|_| bad())?;
-    if u.scheme() != "https" || u.path() != "/" || u.query().is_some() {
+fn checked_endpoint(url: &str, fingerprint: &str) -> Result<reqwest::Url, HubError> {
+    let bad = || HubError::Invalid("Invalid hub address or certificate fingerprint.".into());
+    let u = reqwest::Url::parse(url).map_err(|_| bad())?;
+    if u.scheme() != "https"
+        || u.path() != "/"
+        || u.query().is_some()
+        || u.fragment().is_some()
+        || !u.username().is_empty()
+        || u.password().is_some()
+        || u.port() == Some(0)
+        || url.trim_end_matches('/') != u.as_str().trim_end_matches('/')
+        || url.chars().any(|c| c.is_control() || c.is_whitespace())
+    {
         return Err(bad());
     }
     let ok_host = u
@@ -86,12 +80,33 @@ pub fn parse_pairing(s: &str) -> Result<Pairing, HubError> {
         .is_some_and(|ip| netbird(ip) || (cfg!(debug_assertions) && dev_host(ip)));
     if !ok_host {
         return Err(HubError::Invalid(
-            "The hub must be on your NetBird network (a 100.64.x.x–100.127.x.x address).".into(),
+            "The hub must be on your private VPN (a 100.64.x.x–100.127.x.x address).".into(),
         ));
     }
     if fingerprint.len() != 64 || !fingerprint.bytes().all(|b| b.is_ascii_hexdigit()) {
         return Err(bad());
     }
+    Ok(u)
+}
+
+pub fn parse_pairing(s: &str) -> Result<Pairing, HubError> {
+    let bad = || HubError::Invalid("That isn't a Pulse hub pairing code.".into());
+    let q = s.trim().strip_prefix("pulse-hub:1?").ok_or_else(bad)?;
+    let (mut url, mut fp, mut code) = (None, None, None);
+    for part in q.split('&') {
+        match part.split_once('=') {
+            Some(("u", v)) if url.is_none() => url = Some(v.to_string()),
+            Some(("f", v)) if fp.is_none() => fp = Some(v.to_ascii_lowercase()),
+            Some(("c", v)) if code.is_none() => code = Some(v.to_ascii_uppercase()),
+            _ => return Err(bad()),
+        }
+    }
+    let (url, fingerprint, code) = (
+        url.ok_or_else(bad)?,
+        fp.ok_or_else(bad)?,
+        code.ok_or_else(bad)?,
+    );
+    checked_endpoint(&url, &fingerprint)?;
     if code.is_empty() || code.len() > 32 || !code.bytes().all(|b| b.is_ascii_alphanumeric()) {
         return Err(bad());
     }
@@ -338,8 +353,7 @@ fn classify(e: reqwest::Error) -> HubError {
 
 impl HubClient {
     pub fn new(url: &str, fp: &str, token: Option<String>) -> Result<Self, HubError> {
-        let base =
-            reqwest::Url::parse(url).map_err(|_| HubError::Invalid("Bad hub address.".into()))?;
+        let base = checked_endpoint(url, fp)?;
         // ring, as reqwest already uses it here. It lacks post-quantum key exchange, which
         // rustls flags as deprecated; the link is pinned and NetBird-only.
         #[allow(deprecated)]
@@ -354,6 +368,8 @@ impl HubClient {
             }))
             .with_no_client_auth();
         let http = reqwest::Client::builder()
+            .no_proxy()
+            .https_only(true)
             .use_preconfigured_tls(tls)
             .user_agent(format!(
                 "Pulse/{} (personal use)",
@@ -832,6 +848,18 @@ mod tests {
     }
 
     #[test]
+    fn stored_endpoints_are_checked_before_sending_tokens() {
+        for url in [
+            "http://100.64.0.10/",
+            "https://example.org/",
+            "https://100.64.0.10/?bad",
+            "https://100.64.0.10/../",
+        ] {
+            assert!(HubClient::new(url, &"aa".repeat(32), None).is_err());
+        }
+        assert!(HubClient::new("https://100.64.0.10/", "bad", None).is_err());
+    }
+    #[test]
     fn pairing_uri_round_trips_and_rejects_junk() {
         let fp = "ab".repeat(32);
         let s = pairing_uri("https://100.64.0.10:8870/", &fp, "K7Q2M9XW3T");
@@ -853,6 +881,12 @@ mod tests {
             &pairing_uri("https://100.64.0.10:8870/", "abc", "A"),
             &pairing_uri("https://100.64.0.10:8870/", &fp, "A B"),
             &format!("{s}&x=1"),
+            &format!("{s}&c=SECOND"),
+            &format!("{s}&f={fp}"),
+            &format!("{s}&u=https://100.64.0.10/"),
+            &pairing_uri("https://user@100.64.0.10/", &fp, "A"),
+            &pairing_uri("https://100.64.0.10/#hidden", &fp, "A"),
+            &pairing_uri("https://100.64.0.10:0/", &fp, "A"),
             // Not on NetBird: never.
             &pairing_uri("https://example.org/", &fp, "A"),
             &pairing_uri("https://8.8.8.8/", &fp, "A"),

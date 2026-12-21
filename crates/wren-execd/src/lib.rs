@@ -102,7 +102,9 @@ impl Default for Config {
                 "ConnectTimeout=10",
                 "-o",
                 "UserKnownHostsFile=/etc/wren-execd/known_hosts",
-                "wren-exec@100.64.0.30",
+                "-o",
+                "StrictHostKeyChecking=yes",
+                "wren-exec@media-host.invalid",
             ]
             .map(String::from)
             .into(),
@@ -378,7 +380,7 @@ fn admit(
 
 fn host_name(h: Host) -> &'static str {
     match h {
-        Host::ServerHp => "home-server",
+        Host::HomeServer => "home-server",
         Host::MediaServer => "media-server",
     }
 }
@@ -398,7 +400,7 @@ fn on_host(
     quiet: bool,
 ) -> Vec<String> {
     match host {
-        Host::ServerHp => argv,
+        Host::HomeServer => argv,
         Host::MediaServer => {
             let secs = limit.as_secs().saturating_sub(5).max(1);
             let quoted: Vec<String> = argv.iter().map(|a| shell_quote(a)).collect();
@@ -831,7 +833,7 @@ fn check_owned(
     let env_line = probe(&a, host, cfg, r, lookup_limit(deadline))
         .ok_or("its project directory could not be read")?;
     let ids = match host {
-        Host::ServerHp => &cfg.trusted_ids,
+        Host::HomeServer => &cfg.trusted_ids,
         Host::MediaServer => &cfg.media_trusted_ids,
     };
     let known = |id: u32| id == 0 || ids.contains(&id);
@@ -1605,7 +1607,7 @@ mod tests {
         std::fs::write(&c.stop_flag, "").unwrap();
         let r = fake(|_| exit(0, ""));
         let v = reply(&handle_with(
-            &req(&plan(Host::ServerHp, vec![Step::DiskUsage])),
+            &req(&plan(Host::HomeServer, vec![Step::DiskUsage])),
             &c,
             &r,
         ));
@@ -1618,7 +1620,7 @@ mod tests {
     fn refuses_digest_mismatch() {
         let c = cfg("digest");
         let r = fake(|_| exit(0, ""));
-        let p = plan(Host::ServerHp, vec![unit("jellyfin")]);
+        let p = plan(Host::HomeServer, vec![unit("jellyfin")]);
         let mut other = p.clone();
         other.steps = vec![unit("sonarr")];
         let bad = json!({"approval_id": "a-1", "plan": other, "digest": wren_ops::digest(&p), "auto": false});
@@ -1635,7 +1637,7 @@ mod tests {
     fn refuses_replay() {
         let c = cfg("replay");
         let r = fake(|_| exit(0, "ok"));
-        let q = req(&plan(Host::ServerHp, vec![Step::DiskUsage]));
+        let q = req(&plan(Host::HomeServer, vec![Step::DiskUsage]));
         assert_eq!(reply(&handle_with(&q, &c, &r))["ok"], true);
         refused(&reply(&handle_with(&q, &c, &r)), "already");
         assert_eq!(r.calls.borrow().len(), 1);
@@ -1650,9 +1652,9 @@ mod tests {
         for p in [
             Plan {
                 id: "p1".into(),
-                host: Host::ServerHp,
+                host: Host::HomeServer,
                 summary: "s".into(),
-                steps: vec![unit("hearth-fast-model.service")],
+                steps: vec![unit("example-fast-model.service")],
                 risk: Risk::High,
                 undo: String::new(),
             },
@@ -1668,7 +1670,7 @@ mod tests {
             refused(&reply(&handle_with(&req(&p), &c, &r)), "protected");
         }
         // Valid steps, but the risk is below the floor: not the validated form the hub signed.
-        let mut low = plan(Host::ServerHp, vec![shell("ls")]);
+        let mut low = plan(Host::HomeServer, vec![shell("ls")]);
         low.risk = Risk::Low;
         refused(&reply(&handle_with(&req(&low), &c, &r)), "validated");
         assert!(r.calls.borrow().is_empty());
@@ -1682,7 +1684,7 @@ mod tests {
             _ => exit(0, "fine"),
         });
         let p = plan(
-            Host::ServerHp,
+            Host::HomeServer,
             vec![Step::DiskUsage, shell("false"), unit("jellyfin")],
         );
         let v = reply(&handle_with(&req(&p), &c, &r));
@@ -1710,7 +1712,7 @@ mod tests {
             std::fs::write(&flag, "").unwrap();
             exit(0, "")
         });
-        let p = plan(Host::ServerHp, vec![Step::DiskUsage, unit("jellyfin")]);
+        let p = plan(Host::HomeServer, vec![Step::DiskUsage, unit("jellyfin")]);
         let v = reply(&handle_with(&req(&p), &c, &r));
         assert_eq!(v["ok"], false);
         assert_eq!(v["error"], "emergency stop");
@@ -1737,10 +1739,10 @@ mod tests {
         };
         // A prefix of a protected container is refused, and nothing is restarted.
         let c = cfg("prefix-bad");
-        let bad = format!("/hearth-fast-model|{id}\n");
+        let bad = format!("/example-fast-model|{id}\n");
         let r = fake(|a| exit(0, if a[1] == "inspect" { &bad } else { "" }));
         let p = plan(
-            Host::ServerHp,
+            Host::HomeServer,
             vec![Step::RestartContainer {
                 name: "abc12".into(),
             }],
@@ -1754,7 +1756,7 @@ mod tests {
         let good = format!("/jellyfin|{id}\n");
         let r = fake(|a| exit(0, if a[1] == "inspect" { &good } else { "line" }));
         let p = plan(
-            Host::ServerHp,
+            Host::HomeServer,
             vec![Step::Logs {
                 target: "abc12".into(),
                 lines: 5,
@@ -1864,7 +1866,7 @@ mod tests {
                 }
             };
             let v = reply(&handle_with(
-                &req(&plan(Host::ServerHp, vec![step])),
+                &req(&plan(Host::HomeServer, vec![step])),
                 &c,
                 &r,
             ));
@@ -1886,14 +1888,14 @@ mod tests {
         // An alias of a protected unit: refused for restart and for logs.
         let alias = [(
             "router.service",
-            "Id=hearth-model-router.service\nNames=hearth-model-router.service router.service\nLoadState=loaded\n".to_string(),
+            "Id=example-model-router.service\nNames=example-model-router.service router.service\nLoadState=loaded\n".to_string(),
         )];
         refused_with(run("router.service", &alias, true), "protected");
         refused_with(run("router.service", &alias, false), "protected");
-        // One hop, and two hops: foo -> bar -> qwen-dev-model.
+        // One hop, and two hops: foo -> bar -> example-dev-model.
         let one = [(
             "foo.service",
-            loaded("foo.service", "ConsistsOf=qwen-dev-model.service\n"),
+            loaded("foo.service", "ConsistsOf=example-dev-model.service\n"),
         )];
         refused_with(run("foo.service", &one, true), "protected");
         let two = [
@@ -1903,14 +1905,14 @@ mod tests {
             ),
             (
                 "bar.service",
-                loaded("bar.service", "ConsistsOf=qwen-dev-model.service\n"),
+                loaded("bar.service", "ConsistsOf=example-dev-model.service\n"),
             ),
             (
-                "qwen-dev-model.service",
-                loaded("qwen-dev-model.service", ""),
+                "example-dev-model.service",
+                loaded("example-dev-model.service", ""),
             ),
         ];
-        let calls = refused_with(run("foo.service", &two, true), "qwen-dev-model.service");
+        let calls = refused_with(run("foo.service", &two, true), "example-dev-model.service");
         assert!(calls.iter().any(|c| c.last().unwrap() == "bar.service"));
         // PropagatesStopTo counts too.
         let stop = [
@@ -1918,12 +1920,12 @@ mod tests {
                 "foo.service",
                 loaded(
                     "foo.service",
-                    "PropagatesStopTo=hearth-gpu-curfew.service\n",
+                    "PropagatesStopTo=example-gpu-curfew.service\n",
                 ),
             ),
             (
-                "hearth-gpu-curfew.service",
-                loaded("hearth-gpu-curfew.service", ""),
+                "example-gpu-curfew.service",
+                loaded("example-gpu-curfew.service", ""),
             ),
         ];
         refused_with(run("foo.service", &stop, true), "protected");
@@ -1957,11 +1959,11 @@ mod tests {
         // Start-side and conflict effects: checked on every unit reached, never walked.
         let wants = [(
             "jellyfin.service",
-            loaded("jellyfin.service", "Wants=hearth-fast-model.service\n"),
+            loaded("jellyfin.service", "Wants=example-fast-model.service\n"),
         )];
         refused_with(
             run("jellyfin.service", &wants, true),
-            "restart would start protected unit hearth-fast-model.service",
+            "restart would start protected unit example-fast-model.service",
         );
         let conflicts = [(
             "foo.service",
@@ -1978,12 +1980,12 @@ mod tests {
             ),
             (
                 "bar.service",
-                loaded("bar.service", "ConflictedBy=hearth-gpu-curfew.service\n"),
+                loaded("bar.service", "ConflictedBy=example-gpu-curfew.service\n"),
             ),
         ];
         refused_with(
             run("foo.service", &deep, true),
-            "restart would stop hearth-gpu-curfew.service",
+            "restart would stop example-gpu-curfew.service",
         );
         let target = [(
             "foo.service",
@@ -1996,14 +1998,17 @@ mod tests {
         // A not-found unit's own edges are still followed.
         let ghost = [
             ("foo.service", loaded("foo.service", "BoundBy=ghost.service\n")),
-            ("ghost.service", "Id=ghost.service\nNames=ghost.service\nLoadState=not-found\nConsistsOf=qwen-dev-model.service\n".to_string()),
-            ("qwen-dev-model.service", "Id=x.service\nLoadState=not-found\n".to_string()),
+            ("ghost.service", "Id=ghost.service\nNames=ghost.service\nLoadState=not-found\nConsistsOf=example-dev-model.service\n".to_string()),
+            ("example-dev-model.service", "Id=x.service\nLoadState=not-found\n".to_string()),
         ];
-        let calls = refused_with(run("foo.service", &ghost, true), "qwen-dev-model.service");
+        let calls = refused_with(
+            run("foo.service", &ghost, true),
+            "example-dev-model.service",
+        );
         assert!(
             calls
                 .iter()
-                .any(|c| c.last().unwrap() == "qwen-dev-model.service")
+                .any(|c| c.last().unwrap() == "example-dev-model.service")
         );
 
         // Not found, core units, and unit types that are never restarted.
@@ -2140,7 +2145,7 @@ mod tests {
     fn unlisted_unit_refused() {
         let c = cfg("unlisted");
         let shows = [("sonarr.service", show("sonarr.service"))];
-        let (v, calls) = exec_as(&c, Host::ServerHp, unit("sonarr"), &shows, "", true);
+        let (v, calls) = exec_as(&c, Host::HomeServer, unit("sonarr"), &shows, "", true);
         assert_eq!(v["ok"], false, "{v}");
         assert!(
             v["error"]
@@ -2155,22 +2160,22 @@ mod tests {
             target: "sonarr.service".into(),
             lines: 5,
         };
-        assert_eq!(exec(&c, Host::ServerHp, step, &shows, "").0["ok"], true);
+        assert_eq!(exec(&c, Host::HomeServer, step, &shows, "").0["ok"], true);
     }
 
     #[test]
     fn listed_unit_allowed_and_still_walked() {
         let c = cfg("listed");
         let ok = [("jellyfin.service", show("jellyfin.service"))];
-        let (v, calls) = exec(&c, Host::ServerHp, unit("jellyfin"), &ok, "");
+        let (v, calls) = exec(&c, Host::HomeServer, unit("jellyfin"), &ok, "");
         assert_eq!(v["ok"], true, "{v}");
         assert!(ran(&calls, "restart"));
         let bad = [(
             "jellyfin.service",
-            "Id=jellyfin.service\nNames=jellyfin.service\nLoadState=loaded\nConsistsOf=qwen-dev-model.service\n"
+            "Id=jellyfin.service\nNames=jellyfin.service\nLoadState=loaded\nConsistsOf=example-dev-model.service\n"
                 .to_string(),
         )];
-        let (v, calls) = exec(&c, Host::ServerHp, unit("jellyfin"), &bad, "");
+        let (v, calls) = exec(&c, Host::HomeServer, unit("jellyfin"), &bad, "");
         assert_eq!(v["ok"], false, "{v}");
         assert!(v["error"].as_str().unwrap().contains("protected"), "{v}");
         assert!(!ran(&calls, "restart"));
@@ -2184,12 +2189,12 @@ mod tests {
             "nick.service",
             "Id=real.service\nNames=real.service nick.service\nLoadState=loaded\n".to_string(),
         )];
-        let (v, calls) = exec(&c, Host::ServerHp, unit("nick.service"), &shows, "");
+        let (v, calls) = exec(&c, Host::HomeServer, unit("nick.service"), &shows, "");
         assert_eq!(v["ok"], true, "{v}");
         assert!(ran(&calls, "restart"));
         // Listed under the alias only: the requested name counts too.
         list(&c, "[home-server]\nnick\n");
-        let (v, _) = exec(&c, Host::ServerHp, unit("nick.service"), &shows, "");
+        let (v, _) = exec(&c, Host::HomeServer, unit("nick.service"), &shows, "");
         assert_eq!(v["ok"], true, "{v}");
     }
 
@@ -2221,7 +2226,7 @@ mod tests {
         std::fs::remove_file(&c.restartable).unwrap(); // containers need no list
         let named = |n: &'static str| fake(move |a| docker(n, "media", a));
         let r = named("radarr");
-        let v = go(&c, &r, Host::ServerHp, vec![restart("abc12")], "r1", true);
+        let v = go(&c, &r, Host::HomeServer, vec![restart("abc12")], "r1", true);
         assert_eq!(v["ok"], true, "{v}");
         assert_eq!(
             r.calls.borrow().last().unwrap()[..],
@@ -2231,20 +2236,27 @@ mod tests {
         // An innocent id prefix of a database: the whole plan waits, and nothing at all ran.
         let r = named("immich_postgres");
         let steps = || vec![Step::DiskUsage, restart("abc12")];
-        let v = go(&c, &r, Host::ServerHp, steps(), "r2", true);
+        let v = go(&c, &r, Host::HomeServer, steps(), "r2", true);
         refused(&v, "immich_postgres");
         assert_eq!(v["needs_owner"], true);
         assert!(!ran(&r.calls.borrow(), "restart") && !ran(&r.calls.borrow(), "df"));
         // The same approval id then runs with the owner's tap, once.
-        let v = go(&c, &r, Host::ServerHp, steps(), "r2", false);
+        let v = go(&c, &r, Host::HomeServer, steps(), "r2", false);
         assert_eq!(v["ok"], true, "{v}");
-        let v = go(&c, &r, Host::ServerHp, steps(), "r2", false);
+        let v = go(&c, &r, Host::HomeServer, steps(), "r2", false);
         refused(&v, "already");
         assert_eq!(v["needs_owner"], Value::Null);
 
         // A plain container name inside a tap project.
         let r = fake(|a| docker("server", "nextcloud", a));
-        let v = go(&c, &r, Host::ServerHp, vec![restart("server")], "r6", true);
+        let v = go(
+            &c,
+            &r,
+            Host::HomeServer,
+            vec![restart("server")],
+            "r6",
+            true,
+        );
         assert_eq!(v["needs_owner"], true, "{v}");
         assert!(!ran(&r.calls.borrow(), "restart"));
 
@@ -2260,11 +2272,25 @@ mod tests {
             true,
         );
         assert_eq!(v["needs_owner"], true, "{v}");
-        let v = go(&c, &r, Host::ServerHp, vec![restart("radarr")], "r4", true);
+        let v = go(
+            &c,
+            &r,
+            Host::HomeServer,
+            vec![restart("radarr")],
+            "r4",
+            true,
+        );
         assert_eq!(v["ok"], true, "{v}");
         for bad in ["[home-server]\nson*\n", "[oops]\nsonarr\n", "sonarr\n"] {
             write_list(&c.tap, bad);
-            let v = go(&c, &r, Host::ServerHp, vec![restart("radarr")], "r5", true);
+            let v = go(
+                &c,
+                &r,
+                Host::HomeServer,
+                vec![restart("radarr")],
+                "r5",
+                true,
+            );
             assert_eq!(v["needs_owner"], true, "{bad:?} {v}");
         }
     }
@@ -2275,7 +2301,7 @@ mod tests {
         let r = fake(|_| exit(0, ""));
         for cmd in ["rm -rf /srv/x", "df -h; id", "apt upgrade", "reboot"] {
             let steps = vec![shell("df -h"), shell(cmd)];
-            let v = go(&c, &r, Host::ServerHp, steps, "s1", true);
+            let v = go(&c, &r, Host::HomeServer, steps, "s1", true);
             refused(&v, "not routine");
             assert_eq!(v["needs_owner"], true, "{cmd}");
         }
@@ -2284,12 +2310,12 @@ mod tests {
         // A unit off the list is the owner's to restart.
         let shows = show("sonarr.service");
         let r = fake(move |_| exit(0, &shows));
-        let v = go(&c, &r, Host::ServerHp, vec![unit("sonarr")], "s2", true);
+        let v = go(&c, &r, Host::HomeServer, vec![unit("sonarr")], "s2", true);
         refused(&v, "restartable list");
         assert_eq!(v["needs_owner"], true);
         let shows = show("sonarr.service");
         let r = fake(move |_| exit(0, &shows));
-        let v = go(&c, &r, Host::ServerHp, vec![unit("sonarr")], "s2", false);
+        let v = go(&c, &r, Host::HomeServer, vec![unit("sonarr")], "s2", false);
         assert_eq!(v["ok"], true, "{v}");
     }
 
@@ -2300,13 +2326,13 @@ mod tests {
         let once =
             |id: &str, name: &str, host, auto| go(&c, &r, host, vec![restart(name)], id, auto);
         for (id, name) in [("c1", "sonarr"), ("c2", "abc12"), ("c3", "sonarr")] {
-            assert_eq!(once(id, name, Host::ServerHp, true)["ok"], true, "{id}");
+            assert_eq!(once(id, name, Host::HomeServer, true)["ok"], true, "{id}");
         }
-        let v = once("c4", "abc1", Host::ServerHp, true);
+        let v = once("c4", "abc1", Host::HomeServer, true);
         refused(&v, "3 automatic");
         assert_eq!(v["needs_owner"], true);
         assert_eq!(once("c5", "sonarr", Host::MediaServer, true)["ok"], true);
-        assert_eq!(once("c4", "abc1", Host::ServerHp, false)["ok"], true);
+        assert_eq!(once("c4", "abc1", Host::HomeServer, false)["ok"], true);
         // Too many in one plan count too; attempts older than a day do not.
         let three = vec![restart("sonarr"); 3];
         let v = go(&c, &r, Host::MediaServer, three, "c6", true);
@@ -2314,16 +2340,16 @@ mod tests {
         let year = now()[..4].to_string();
         let old = std::fs::read_to_string(&c.ledger).unwrap();
         std::fs::write(&c.ledger, old.replace(&format!("\"{year}-"), "\"2020-")).unwrap();
-        assert_eq!(once("c7", "sonarr", Host::ServerHp, true)["ok"], true);
+        assert_eq!(once("c7", "sonarr", Host::HomeServer, true)["ok"], true);
 
         // A torn line: the next one starts afresh, and what can't be counted asks the owner.
         let torn = r#"{"approval_id":"x","targets":["home-server/container/son"#;
         let text = std::fs::read_to_string(&c.ledger).unwrap();
         std::fs::write(&c.ledger, format!("{text}{torn}")).unwrap();
-        let v = once("c8", "sonarr", Host::ServerHp, true);
+        let v = once("c8", "sonarr", Host::HomeServer, true);
         assert!(v["error"].as_str().unwrap().contains("damaged"), "{v}");
         assert_eq!(v["needs_owner"], true);
-        let v = go(&c, &r, Host::ServerHp, vec![Step::DiskUsage], "c9", true);
+        let v = go(&c, &r, Host::HomeServer, vec![Step::DiskUsage], "c9", true);
         assert_eq!(v["ok"], true, "reading needs no count: {v}");
         let text = std::fs::read_to_string(&c.ledger).unwrap();
         assert!(text.contains(&format!("{torn}\n{{")), "{text}");
@@ -2337,7 +2363,7 @@ mod tests {
         assert_eq!(v, json!({"ok": true, "proto": wren_ops::PROTO}));
         assert!(!c.ledger.exists());
         for steps in [vec![Step::DiskUsage], vec![shell("reboot")]] {
-            let v = go(&c, &r, Host::ServerHp, steps, "h1", true);
+            let v = go(&c, &r, Host::HomeServer, steps, "h1", true);
             assert_eq!(v["proto"], wren_ops::PROTO, "{v}");
         }
         let v = reply(&handle_with("nonsense", &c, &r));
@@ -2357,20 +2383,20 @@ mod tests {
         }
         let cmd = || vec![shell("docker ps -a | grep seerr")];
         let r = Grep(RefCell::default(), "");
-        let v = go(&c, &r, Host::ServerHp, cmd(), "g1", true);
+        let v = go(&c, &r, Host::HomeServer, cmd(), "g1", true);
         assert_eq!(v["ok"], true, "{v}");
         assert_eq!(v["steps"][0]["output"], "(no match)");
         assert_eq!(r.0.borrow()[0], Duration::from_secs(30));
-        let v = go(&c, &r, Host::ServerHp, cmd(), "g2", false);
+        let v = go(&c, &r, Host::HomeServer, cmd(), "g2", false);
         assert_eq!(v["ok"], true, "{v}");
         assert!(
             r.0.borrow()[1] > Duration::from_secs(200),
             "the owner's tap"
         );
         let r = Grep(RefCell::default(), "docker: cannot connect");
-        assert_eq!(go(&c, &r, Host::ServerHp, cmd(), "g3", true)["ok"], false);
+        assert_eq!(go(&c, &r, Host::HomeServer, cmd(), "g3", true)["ok"], false);
         let r = Grep(RefCell::default(), "");
-        let v = go(&c, &r, Host::ServerHp, vec![shell("df -h")], "g4", true);
+        let v = go(&c, &r, Host::HomeServer, vec![shell("df -h")], "g4", true);
         assert_eq!(v["ok"], false);
     }
 
@@ -2504,7 +2530,7 @@ mod tests {
     fn update_pulls_recreates_and_verifies() {
         let c = cfg("update");
         let r = Compose::new();
-        let v = update(&c, &r, Host::ServerHp, true);
+        let v = update(&c, &r, Host::HomeServer, true);
         assert_eq!(v["ok"], true, "{v}");
         let s = &v["steps"][0];
         assert!(
@@ -2534,12 +2560,12 @@ mod tests {
         let mut r = Compose::new();
         r.pulled = 'a';
         r.kept = RefCell::new(Some(image('c')));
-        let v = update(&c, &r, Host::ServerHp, true);
+        let v = update(&c, &r, Host::HomeServer, true);
         let out = v["steps"][0]["output"].as_str().unwrap();
         assert!(out.contains("already up to date"), "{out}");
         assert_eq!(r.called("docker tag"), 0);
         r.pulled = 'b';
-        assert_eq!(update(&c, &r, Host::ServerHp, true)["ok"], true);
+        assert_eq!(update(&c, &r, Host::HomeServer, true)["ok"], true);
         assert_eq!(
             r.called("docker tag wren-rollback:sonarr wren-rollback-previous:sonarr"),
             1
@@ -2562,7 +2588,7 @@ mod tests {
         let c = cfg("rollback");
         let mut r = Compose::new();
         r.new_health = "unhealthy";
-        let v = update(&c, &r, Host::ServerHp, true);
+        let v = update(&c, &r, Host::HomeServer, true);
         assert_eq!(v["ok"], false, "{v}");
         assert_eq!(v["steps"][0]["exit"], 1);
         let out = v["steps"][0]["output"].as_str().unwrap();
@@ -2576,7 +2602,7 @@ mod tests {
         let mut r = Compose::new();
         (r.new_health, r.start_period) = ("starting", 300_000_000);
         let t = Instant::now();
-        let v = update(&quick, &r, Host::ServerHp, true);
+        let v = update(&quick, &r, Host::HomeServer, true);
         assert_eq!(v["ok"], false);
         assert!(
             t.elapsed() >= Duration::from_millis(350),
@@ -2586,7 +2612,7 @@ mod tests {
 
         let mut r = Compose::new();
         r.pull_ok = false;
-        let v = update(&c, &r, Host::ServerHp, true);
+        let v = update(&c, &r, Host::HomeServer, true);
         assert_eq!(v["ok"], false);
         let out = v["steps"][0]["output"].as_str().unwrap();
         assert!(out.contains("Nothing changed"), "{out}");
@@ -2602,7 +2628,7 @@ mod tests {
             ("project", "a b"),
             ("service", "x;reboot"),
             ("service", "-d"),
-            ("service", "qwen-dev-model"),
+            ("service", "example-dev-model"),
             ("oneoff", "True"),
             ("project.working_dir", ""),
             ("project.working_dir", "opt/media"),
@@ -2615,7 +2641,7 @@ mod tests {
             for auto in [true, false] {
                 let mut r = Compose::new();
                 r.labels[format!("com.docker.compose.{k}").as_str()] = json!(bad);
-                let v = update(&c, &r, Host::ServerHp, auto);
+                let v = update(&c, &r, Host::HomeServer, auto);
                 assert_eq!(v["ok"], false, "{k}={bad:?}");
                 assert_eq!(v["needs_owner"], Value::Null, "{k}={bad:?} {v}");
                 let acted = r.called("docker compose") + r.called("docker tag");
@@ -2631,16 +2657,16 @@ mod tests {
         ] {
             let mut r = Compose::new();
             r.stat = stat;
-            let v = update(&c, &r, Host::ServerHp, true);
+            let v = update(&c, &r, Host::HomeServer, true);
             assert_eq!(v["needs_owner"], true, "{stat} {v}");
             assert_eq!(r.called("docker compose"), 0);
-            let v = update(&c, &r, Host::ServerHp, false);
+            let v = update(&c, &r, Host::HomeServer, false);
             assert_eq!(v["ok"], true, "{stat} {v}");
         }
         // The owner's uid on home-server is somebody else's on the media server.
         let mut r = Compose::new();
         r.stat = "1000 1000 775 directory";
-        assert_eq!(update(&c, &r, Host::ServerHp, true)["ok"], true);
+        assert_eq!(update(&c, &r, Host::HomeServer, true)["ok"], true);
         let mut r = Compose::new();
         r.stat = "1000 1000 775 directory";
         let v = update(&c, &r, Host::MediaServer, true);
@@ -2658,18 +2684,18 @@ mod tests {
         ] {
             let mut r = Compose::new();
             r.env = env;
-            let v = update(&c, &r, Host::ServerHp, true);
+            let v = update(&c, &r, Host::HomeServer, true);
             assert_eq!(v["ok"], ok, "{env} {v}");
             assert_eq!(v["needs_owner"] == true, !ok, "{env} {v}");
         }
         let mut r = Compose::new();
         r.labels["com.docker.compose.project"] = json!("paperless");
-        let v = update(&c, &r, Host::ServerHp, true);
+        let v = update(&c, &r, Host::HomeServer, true);
         assert_eq!(v["needs_owner"], true, "{v}");
         // Others use its network: recreating it would cut them off.
         let mut r = Compose::new();
         r.net = format!("container:{CID}");
-        let v = update(&c, &r, Host::ServerHp, true);
+        let v = update(&c, &r, Host::HomeServer, true);
         assert!(v["error"].as_str().unwrap().contains("network"), "{v}");
         assert_eq!(r.called("docker compose"), 0);
     }
@@ -2679,7 +2705,7 @@ mod tests {
         let c = cfg("nolist");
         std::fs::remove_file(&c.restartable).unwrap();
         let shows = [("jellyfin.service", show("jellyfin.service"))];
-        let (v, calls) = exec_as(&c, Host::ServerHp, unit("jellyfin"), &shows, "", true);
+        let (v, calls) = exec_as(&c, Host::HomeServer, unit("jellyfin"), &shows, "", true);
         assert!(
             v["error"]
                 .as_str()
@@ -2702,8 +2728,8 @@ mod tests {
             ("only-media.service", show("only-media.service")),
         ];
         for (host, name, ok) in [
-            (Host::ServerHp, "only-hp", true),
-            (Host::ServerHp, "only-media", false),
+            (Host::HomeServer, "only-hp", true),
+            (Host::HomeServer, "only-media", false),
             (Host::MediaServer, "only-media", true),
             (Host::MediaServer, "only-hp", false),
         ] {
@@ -2720,7 +2746,7 @@ mod tests {
         let m = std::fs::Permissions::from_mode(0o664);
         std::fs::set_permissions(&c.restartable, m).unwrap();
         let shows = [("jellyfin.service", show("jellyfin.service"))];
-        let (v, calls) = exec_as(&c, Host::ServerHp, unit("jellyfin"), &shows, "", true);
+        let (v, calls) = exec_as(&c, Host::HomeServer, unit("jellyfin"), &shows, "", true);
         assert!(
             v["error"]
                 .as_str()
@@ -2744,7 +2770,7 @@ mod tests {
                 exit(0, "")
             }
         }
-        let p = plan(Host::ServerHp, vec![Step::DiskUsage, Step::DiskUsage]);
+        let p = plan(Host::HomeServer, vec![Step::DiskUsage, Step::DiskUsage]);
         let v = reply(&handle_with(&req(&p), &c, &Slow(&limits)));
         assert_eq!(v["ok"], false);
         assert_eq!(v["error"], "plan time limit");
@@ -2789,7 +2815,7 @@ mod tests {
     fn output_is_capped_and_timeout_kills() {
         let c = cfg("real");
         let p = plan(
-            Host::ServerHp,
+            Host::HomeServer,
             vec![shell("yes | head -c 100000"), shell("sleep 400")],
         );
         let t = std::time::Instant::now();
@@ -2816,7 +2842,7 @@ mod tests {
     fn reading_needs_the_owners_permission() {
         let c = cfg("reading");
         let r = fake(|_| exit(0, "/etc/app.conf\nport=1\npassword=x\n"));
-        let h = Host::ServerHp;
+        let h = Host::HomeServer;
         let look = || vec![read("/etc/app.conf")];
         let v = go(&c, &r, h, look(), "r1", true);
         refused(&v, "needs the owner's permission");
@@ -2852,7 +2878,7 @@ mod tests {
         ] {
             let r = fake(move |_| exit(0, out));
             let _ = std::fs::remove_file(&c.ledger);
-            let v = go(&c, &r, Host::ServerHp, vec![read("/etc/a")], "l1", false);
+            let v = go(&c, &r, Host::HomeServer, vec![read("/etc/a")], "l1", false);
             let got = v["steps"][0]["output"].as_str().unwrap();
             assert!(got.contains(want) && !got.contains("root:x"), "{v}");
         }
@@ -2861,7 +2887,7 @@ mod tests {
     #[test]
     fn saved_fix_runs_only_while_broken_and_as_approved() {
         let c = cfg("rule");
-        let h = Host::ServerHp;
+        let h = Host::HomeServer;
         let fix = || vec![shell("rm -f /run/x.lock"), unit("sonarr")];
         let rule = Step::AutoFix {
             target: "sonarr.service".into(),
@@ -2906,12 +2932,12 @@ mod tests {
         let c = cfg("looks");
         let r = fake(|a| exit(if a[2].contains("status") { 3 } else { 0 }, "x"));
         let looks = || vec![shell("systemctl status x"), shell("df -h")];
-        let v = go(&c, &r, Host::ServerHp, looks(), "k1", true);
+        let v = go(&c, &r, Host::HomeServer, looks(), "k1", true);
         assert_eq!(
             (&v["ok"], v["steps"].as_array().unwrap().len()),
             (&json!(false), 2)
         );
-        let v = go(&c, &r, Host::ServerHp, looks(), "k2", false);
+        let v = go(&c, &r, Host::HomeServer, looks(), "k2", false);
         assert_eq!(
             v["steps"].as_array().unwrap().len(),
             1,
@@ -2930,7 +2956,7 @@ mod tests {
         let v = go(
             &c,
             &r,
-            Host::ServerHp,
+            Host::HomeServer,
             vec![shell("false"), rule],
             "n1",
             false,
@@ -2978,7 +3004,7 @@ mod tests {
         let text = "/etc/a\none\nDB_PassWord=hunter2\ntoken:\n  hunter3\n\n  hunter4\nhunter\n";
         let r = fake(move |_| exit(0, text));
         let run = |s: Step, id: &str| {
-            let v = go(&c, &r, Host::ServerHp, vec![s], id, false);
+            let v = go(&c, &r, Host::HomeServer, vec![s], id, false);
             v["steps"][0]["output"].as_str().unwrap().to_string()
         };
         let search = |p: &str| Step::SearchFile {

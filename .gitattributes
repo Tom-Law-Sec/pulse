@@ -2,3 +2,4 @@
 fixtures/** -text
 # Hub test fixtures keep LF on Windows checkouts.
 crates/pulse-hub/tests/fixtures/** -text
+scripts/pulse-server text eol=lf

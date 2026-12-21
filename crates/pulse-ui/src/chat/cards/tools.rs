@@ -491,10 +491,10 @@ mod tests {
         assert_eq!(now("mcp_pulse_habits_list", ""), "Checking your habits");
         assert_eq!(now("habits.log", ""), "Changing your habits");
         assert_eq!(
-            now("terminal", "ssh -q codex@media-i9 uptime"),
-            "Running a command on media-i9"
+            now("terminal", "ssh -q codex@media-host uptime"),
+            "Running a command on media-host"
         );
-        assert_eq!(now("terminal", "echo ssh media-i9"), "Running a command");
+        assert_eq!(now("terminal", "echo ssh media-host"), "Running a command");
         assert_eq!(now("terminal", "ssh $(x) y"), "Running a command");
         assert_eq!(
             now("mcp_nextcloud_files_list", ""),

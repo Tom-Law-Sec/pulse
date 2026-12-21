@@ -207,7 +207,7 @@ async fn propose_validates_and_files_card() {
     // Protected targets are refused and nothing is filed.
     let bad = propose(
         &e.hub,
-        json!({"host": "home-server", "summary": "x", "steps": [{"action": "restart_unit", "unit": "hearth-fast-model"}], "risk": "low", "undo": ""}),
+        json!({"host": "home-server", "summary": "x", "steps": [{"action": "restart_unit", "unit": "example-fast-model"}], "risk": "low", "undo": ""}),
     )
     .unwrap_err();
     assert!(bad.contains("protected"), "{bad}");
@@ -1293,7 +1293,7 @@ async fn auto_plan_returns_its_result_inline() {
     a["host"] = json!("media-server");
     let r = propose(&e.hub, a).unwrap();
     assert_eq!(r["status"], "done", "{r}");
-    assert_eq!(r["host"], "media-server (media-i9)");
+    assert_eq!(r["host"], "media-server");
     assert_eq!(r["steps"], json!(["df -h"]));
     assert_eq!(r["automatic"], true);
     let out = r["result"]["steps"][0]["output"].as_str().unwrap();
@@ -1535,7 +1535,7 @@ async fn monitor_runs_the_saved_fix() {
         let s = |out: &str| json!({"text": "x", "exit": 0, "output": out, "truncated": false, "timed_out": false});
         Ok(json!({"ok": true, "steps": [s(units), s(""), s(""), s("")]}))
     };
-    let host = wren_ops::Host::ServerHp;
+    let host = wren_ops::Host::HomeServer;
     monitor::record(&e.hub, host, &reply("")).await.unwrap();
     let bad = "c.service loaded failed failed C\nd.service loaded failed failed D";
     monitor::record(&e.hub, host, &reply(bad)).await.unwrap();

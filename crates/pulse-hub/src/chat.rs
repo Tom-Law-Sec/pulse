@@ -566,6 +566,42 @@ impl Chat {
             let own = s.conversation(&t.conversation)?.and_then(|c| c.model);
             Ok(s.turn_choice(&t.id)?.0.or(own))
         })?;
+        if let Some(cloud) = &self.hermes.cloud {
+            let selected = st(hub, |s| Ok(s.turn_choice(&t.id)?.0))?
+                .ok_or("Select a cloud model for this chat first.")?;
+            let entry = st(hub, |s| s.log_entry(t.entry))?.ok_or("Message gone")?;
+            if t.run.is_some()
+                || entry.role != "owner"
+                || !entry.files.is_empty()
+                || entry.model.as_deref() != Some(&selected)
+            {
+                return Err("Only new text messages can be sent to a cloud model.".into());
+            }
+            let history = st(hub, |s| {
+                // A restart must never replay a potentially billed provider request.
+                s.set_turn(&t.id, "running", Some(&format!("cloud-{}", t.id)))?;
+                s.log_page(&crate::conversations::LogPage {
+                    conversation: &t.conversation,
+                    after: 0,
+                    before: Some(t.entry),
+                    limit: 12,
+                    cards: false,
+                })
+            })?;
+            let stopped = || self.running().get(&t.conversation).is_none_or(|r| r.stop);
+            if stopped() {
+                return Err(STOPPED.into());
+            }
+            let answer = cloud.reply(&selected, &history, &entry.text).await?;
+            return st(hub, |s| {
+                if stopped() {
+                    return Ok(());
+                }
+                let id = s.log_add_in(&t.conversation, "wren", &answer, None, None, true)?;
+                s.set_entry_model(id, Some(&selected))?;
+                rebroadcast(s, &self.live, id)
+            });
+        }
         let run = match &t.run {
             Some(run) => run.clone(),
             None => {
@@ -780,7 +816,29 @@ impl Chat {
             if s.queued_in(conversation)? >= self.queue {
                 return Ok(refuse(StatusCode::SERVICE_UNAVAILABLE, BUSY));
             }
+            let mut selected = r.model.clone();
+            if let Some(cloud) = &self.hermes.cloud {
+                if !r.file_ids.is_empty() || !r.tool_hints.is_empty() {
+                    return Ok(refuse(
+                        StatusCode::UNPROCESSABLE_ENTITY,
+                        "Cloud chat accepts text only. Remove attachments and tools.",
+                    ));
+                }
+                selected = selected.or(s.conversation(conversation)?.and_then(|c| c.model));
+                if !selected
+                    .as_ref()
+                    .is_some_and(|id| cloud.models().iter().any(|m| m.id == *id))
+                {
+                    return Ok(refuse(
+                        StatusCode::UNPROCESSABLE_ENTITY,
+                        "Choose a cloud provider under Model for this chat before sending text.",
+                    ));
+                }
+            }
             let id = s.log_add_in(conversation, "owner", text, None, None, true)?;
+            if self.hermes.cloud.is_some() {
+                s.set_entry_model(id, selected.as_deref())?;
+            }
             if !r.file_ids.is_empty() && !s.attach_files(&r.file_ids, conversation, id)? {
                 s.remove_entries(&[id])?; // nobody saw it yet
                 return Ok(refuse(
@@ -790,7 +848,7 @@ impl Chat {
             }
             self.name(s, conversation, id)?;
             let turn = uuid::Uuid::now_v7().to_string();
-            self.enqueue(s, &turn, conversation, id, &r.model, &r.tool_hints)?;
+            self.enqueue(s, &turn, conversation, id, &selected, &r.tool_hints)?;
             Ok(Ok(id))
         })
     }

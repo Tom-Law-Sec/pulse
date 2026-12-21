@@ -127,6 +127,7 @@ object WrenCard {
       .setGroup(WrenNotify.GROUP)
       .setSmallIcon(R.drawable.ic_wren)
       .setContentTitle("Wren")
+      .setVisibility(NotificationCompat.VISIBILITY_SECRET)
       .setContentText(text)
       .setStyle(NotificationCompat.BigTextStyle().bigText(text))
       .setCategory(NotificationCompat.CATEGORY_STATUS)

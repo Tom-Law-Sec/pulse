@@ -10,10 +10,8 @@ use sha2::{Digest, Sha256};
 
 /// Never touched by a plan. `*-model.service` is a glob: any name ending `-model.service`.
 pub const PROTECTED: &[&str] = &[
-    "hearth-fast-model.service",
-    "hearth-gpu-curfew.service",
-    "hearth-model-router.service",
-    "qwen-dev-model.service",
+    "*-model-router.service",
+    "*-gpu-curfew.service",
     "*-model.service",
 ];
 
@@ -27,7 +25,7 @@ pub const PROTO: u64 = 2;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Host {
     #[serde(rename = "home-server")]
-    ServerHp,
+    HomeServer,
     #[serde(rename = "media-server")]
     MediaServer,
 }
@@ -159,17 +157,20 @@ fn unit_name(name: &str) -> String {
     }
 }
 
-/// Compares the stem, ignoring case, unit type and `@instance`, so `qwen-dev-model@x.service` and `qwen-dev-model` both match.
+/// Compares the stem, ignoring case, unit type and `@instance`, so `example-dev-model@x.service` and `example-dev-model` both match.
 fn protected(name: &str) -> bool {
     let mut base = name.to_ascii_lowercase();
     if let Some(x) = UNIT_SUFFIXES.iter().find(|x| base.ends_with(*x)) {
         base.truncate(base.len() - x.len());
     }
     let base = base.split('@').next().unwrap_or("");
-    base.ends_with("-model")
-        || PROTECTED
-            .iter()
-            .any(|p| !p.starts_with('*') && p.trim_end_matches(".service") == base)
+    PROTECTED.iter().any(|pattern| {
+        let stem = pattern.trim_end_matches(".service");
+        match stem.strip_prefix('*') {
+            Some(suffix) => base.ends_with(suffix),
+            None => base == stem,
+        }
+    })
 }
 
 /// For wren-execd, which re-checks a container's real name after resolving an id prefix.
@@ -192,7 +193,7 @@ const TAP: &[&str] = &[
     "mysql",
     "mariadb",
     "vaultwarden",
-    "gatehouse",
+    "gate",
     "finance",
     "forgejo",
     "nextcloud",
@@ -201,7 +202,7 @@ const TAP: &[&str] = &[
     "caddy",
     "adguard",
     "open-webui",
-    "hearth",
+    "heart",
     "hermes",
     "cloudflared",
     "netbird",
@@ -309,15 +310,7 @@ fn check_step(s: &Step) -> Result<(), String> {
             }
             check_text("shell command", command)?;
             let lower = command.to_ascii_lowercase();
-            let banned = [
-                "hearth-fast-model",
-                "hearth-gpu-curfew",
-                "qwen-dev-model",
-                "hearth-model-router",
-                "-model",
-                "nvidia",
-                STOP_FLAG,
-            ];
+            let banned = ["gpu-curfew", "-model", "nvidia", STOP_FLAG];
             if let Some(b) = banned.into_iter().find(|b| lower.contains(b)) {
                 return Err(format!("shell step mentions protected {b:?}"));
             }
@@ -1307,7 +1300,7 @@ mod tests {
             "docker logs --tail 200 web | grep -A 3 -e timeout",
             "ss -tlnp | sort | uniq -c",
             "ping -c 3 -W 2 100.64.0.30",
-            "ping -c 1 media-i9",
+            "ping -c 1 media-host",
             "netbird status",
         ] {
             assert!(read_only_shell(c), "{c}");
@@ -1351,11 +1344,11 @@ mod tests {
             "df -h | grep x; reboot",
             "df -h | grep x > /etc/passwd",
             "df -h | grep $HOME",
-            "ping media-i9",
-            "ping -c 6 media-i9",
-            "ping -c 100 media-i9",
-            "ping -c 3 -f media-i9",
-            "ping -c 3 -W 60 media-i9",
+            "ping media-host",
+            "ping -c 6 media-host",
+            "ping -c 100 media-host",
+            "ping -c 3 -f media-host",
+            "ping -c 3 -W 60 media-host",
             "ping -c 3 a b",
             "ping -c 3 -I eth0 a",
             "ping -c",
@@ -1622,13 +1615,13 @@ mod tests {
             "paperless-broker-1",
             "mariadb",
             "vaultwarden",
-            "gatehouse-web",
+            "gateway-web",
             "finance-finance-worker-1",
             "forgejo",
             "caddy",
             "adguardhome",
             "open-webui",
-            "hearth-search",
+            "heart-search",
             "cloudflared",
             "netbird",
         ] {
@@ -1676,8 +1669,8 @@ mod tests {
     #[test]
     fn protected_units_refused() {
         for u in [
-            "hearth-model-router.service",
-            "qwen-dev-model.service",
+            "example-model-router.service",
+            "example-dev-model.service",
             "foo-model.service",
         ] {
             assert!(
@@ -1698,7 +1691,7 @@ mod tests {
         }
         for c in [
             "nvidia-smi -r",
-            "systemctl stop hearth-gpu-curfew.service",
+            "systemctl stop example-gpu-curfew.service",
             "rm /var/lib/wren-ops/stop",
             "x foo-model.service",
         ] {
@@ -1807,15 +1800,15 @@ mod tests {
     #[test]
     fn suffixless_instance_and_case_variants_refused() {
         for u in [
-            "hearth-model-router",
-            "hearth-fast-model",
-            "qwen-dev-model",
-            "hearth-gpu-curfew",
+            "example-model-router",
+            "example-fast-model",
+            "example-dev-model",
+            "example-gpu-curfew",
             "foo-model",
-            "qwen-dev-model@x.service",
+            "example-dev-model@x.service",
             "foo-model@1",
-            "Qwen-Dev-Model",
-            "HEARTH-MODEL-ROUTER.SERVICE",
+            "Example-Dev-Model",
+            "EXAMPLE-MODEL-ROUTER.SERVICE",
             "foo-model.socket",
         ] {
             assert!(
@@ -1843,8 +1836,8 @@ mod tests {
             );
         }
         for c in [
-            "systemctl stop qwen-dev-model",
-            "systemctl stop hearth-gpu-curfew",
+            "systemctl stop example-dev-model",
+            "systemctl stop example-gpu-curfew",
             "NVIDIA-smi",
             "systemctl stop Foo-Model",
             "touch /VAR/lib/wren-ops/STOP",

@@ -132,8 +132,21 @@ async fn tokens_codes_and_revoke() {
     let forged = HubClient::new(&r.url, &r.fp, Some("x".repeat(43))).unwrap();
     assert_eq!(forged.health().await.unwrap_err(), HubError::Auth);
 
-    // A code works once.
+    // Rotating the QR invalidates an unused predecessor.
+    let old = code(&r);
     let k = code(&r);
+    assert!(anon.pair(&old, "old").await.is_err());
+    let response = reqwest::Client::builder()
+        .danger_accept_invalid_certs(true)
+        .build()
+        .unwrap()
+        .post(format!("{}v1/pair", r.url))
+        .json(&serde_json::json!({"code":k,"device_name":"x".repeat(3000)}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 413);
+    assert_eq!(response.headers()["cache-control"], "no-store");
     assert!(anon.pair(&k, "a").await.is_ok());
     assert!(anon.pair(&k, "b").await.is_err());
 

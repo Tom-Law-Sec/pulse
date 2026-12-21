@@ -33,11 +33,11 @@ fn backups_dir(app: &AppHandle) -> Result<PathBuf, String> {
 
 const EDU_KEY: &str = "education.vela_url";
 
-/// Checks an address the user typed: http(s), a host, no credentials, at most 300 characters.
+/// Checks an address the user typed: HTTPS, a host, no credentials, at most 300 characters.
 fn edu_url(s: &str) -> Result<String, String> {
     let s = s.trim();
     let u = tauri::Url::parse(s).map_err(|_| "That isn't a web address.")?;
-    if !matches!(u.scheme(), "http" | "https") || u.host_str().is_none() || s.len() > 300 {
+    if u.scheme() != "https" || u.host_str().is_none() || s.len() > 300 {
         return Err("Use an address starting with https://".into());
     }
     if !u.username().is_empty() || u.password().is_some() {
@@ -86,6 +86,7 @@ mod tests {
     #[test]
     fn education_address_is_checked() {
         assert!(super::edu_url("https://vela.home.arpa/notebook/").is_ok());
+        assert!(super::edu_url("http://example.org").is_err());
         assert!(super::edu_url("javascript:alert(1)").is_err());
         assert!(super::edu_url("https://me:pw@vela.home.arpa/").is_err());
         assert!(super::edu_url("file:///sdcard/x").is_err());

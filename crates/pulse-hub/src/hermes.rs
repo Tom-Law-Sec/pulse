@@ -41,6 +41,7 @@ pub const LOST: &str = "lost connection to Wren";
 pub const GONE: &str = "Wren was restarted and lost this reply";
 
 pub struct Hermes {
+    pub(crate) cloud: Option<crate::cloud::Cloud>,
     base: String,
     key: String,
     http: reqwest::Client,
@@ -91,7 +92,35 @@ pub enum RunEvent {
 }
 
 impl Hermes {
+    pub fn cloud_only(dir: &Path) -> Result<Self, String> {
+        let cloud = crate::cloud::Cloud::read(dir)?;
+        Ok(Self {
+            cloud: Some(cloud),
+            base: String::new(),
+            key: String::new(),
+            http: reqwest::Client::builder()
+                .no_proxy()
+                .redirect(reqwest::redirect::Policy::none())
+                .build()
+                .map_err(|_| "client unavailable")?,
+            idle: IDLE,
+        })
+    }
+
     pub fn new(base: &str, key_file: &Path) -> Result<Hermes, String> {
+        let endpoint = reqwest::Url::parse(base).map_err(|_| "Invalid local gateway URL")?;
+        if !matches!(endpoint.scheme(), "http" | "https")
+            || !matches!(
+                endpoint.host_str(),
+                Some("127.0.0.1" | "[::1]" | "localhost")
+            )
+            || !endpoint.username().is_empty()
+            || endpoint.password().is_some()
+            || endpoint.query().is_some()
+            || endpoint.fragment().is_some()
+        {
+            return Err("Use a loopback Hermes gateway URL without credentials".into());
+        }
         let key = std::fs::read_to_string(key_file)
             .map_err(|e| format!("cannot read Hermes key file: {}", e.kind()))?
             .trim()
@@ -100,10 +129,12 @@ impl Hermes {
             return Err("Hermes key file is empty".into());
         }
         let http = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
             .no_proxy()
             .build()
             .map_err(|_| "http client".to_string())?;
         Ok(Hermes {
+            cloud: None,
             base: base.trim_end_matches('/').to_string(),
             key,
             http,
@@ -190,6 +221,9 @@ impl Hermes {
 
     /// The models Hermes has a route for. The first is its own default, sent as no model at all.
     pub async fn models(&self) -> Result<Vec<ChatModel>, String> {
+        if let Some(cloud) = &self.cloud {
+            return Ok(cloud.models());
+        }
         let (code, v) = self.get("/v1/models").await?;
         if code != 200 {
             return Err(format!("Wren answered HTTP {code}"));

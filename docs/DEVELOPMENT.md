@@ -63,12 +63,12 @@ cargo run -p seed-demo -- demo.db --filler-notes 2000
 The app password is stored only in Android Keystore-backed storage. It is never written to the database, logs or backups.
 
 ## Pair with Wren's hub (optional)
-`pulse-hub` runs on your server and keeps a copy of your Pulse data for Wren. Pulse reaches it only over NetBird, and only once paired.
-1. On the server, run `pulse-hub pair`. It prints a QR code that works once, for 10 minutes.
+`pulse-hub` runs on your server and keeps a copy of your Pulse data for Wren. Pulse reaches it over the private VPN, and only once paired.
+1. On the server, run `pulse-server pair`. It prints a QR code that works once, for 10 minutes.
 2. In Pulse: Settings → Wren hub → **Scan pairing code** (or paste the `pulse-hub:1?…` line).
 3. Pulse syncs at start, every 5 minutes while open, and with **Sync now**. If the hub can't be reached, Today shows "Wren offline · last synced …".
 
-`pulse-hub devices` lists paired phones; `pulse-hub revoke <id>` cuts one off. Unpairing in the app keeps the phone's data.
+`pulse-server devices` lists paired phones; `pulse-server revoke <id>` cuts one off. Unpairing in the app keeps the phone's data.
 For development, run a local hub with `cargo run -p pulse-hub -- serve --data <dir> --bind 127.0.0.1:8870` and pair the emulator with `cargo run -p pulse-hub -- pair --data <dir> --url https://10.0.2.2:8870/`.
 
 ## Import from Gadgetbridge
@@ -147,9 +147,9 @@ Run on the emulator after a fresh install, unless marked "phone".
 
 **Wren hub**
 - [ ] Pair by pasting the code: status shows Connected; a note made on the phone appears in the hub (and one made on the hub appears in Pulse).
-- [ ] **Phone:** pair by scanning the QR from `pulse-hub pair`.
+- [ ] **Phone:** pair by scanning the QR from `pulse-server pair`.
 - [ ] Stop the hub: within 5 minutes (or Sync now) Today shows "Wren offline · last synced …" and Wren sleeps. Start it: the banner goes.
-- [ ] `pulse-hub revoke` the phone: the next sync says to pair again. Unpair keeps local data.
+- [ ] `pulse-server revoke` the phone: the next sync says to pair again. Unpair keeps local data.
 - [ ] **Phone:** after pairing, a silent "Wren · Connected" notification appears (channel "Wren connection"; long-press it to minimise).
 - [ ] `pulse-hub notify "Did you stretch?" "Ten minutes counts."`: a check-in from Wren arrives within seconds, with Done / Not yet / Reply.
 - [ ] `pulse-hub notify --kind reminder "Dentist" "15:30"`: a reminder, with Done / Snooze 1h / Reply. Snooze brings it back after an hour.

@@ -168,7 +168,7 @@ fn update(known: &mut Known, seen: Vec<Seen>) -> (Vec<Found>, Vec<Found>) {
 
 fn host_key(host: Host) -> &'static str {
     match host {
-        Host::ServerHp => "home-server",
+        Host::HomeServer => "home-server",
         Host::MediaServer => "media-server",
     }
 }
@@ -346,7 +346,7 @@ pub async fn run(hub: Arc<Hub>) {
     t.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
         t.tick().await;
-        for host in [Host::ServerHp, Host::MediaServer] {
+        for host in [Host::HomeServer, Host::MediaServer] {
             if hub.stop_flag.exists() {
                 continue;
             }
@@ -379,7 +379,7 @@ CONTAINER ID   IMAGE           COMMAND      CREATED       STATUS                
 
     #[test]
     fn every_check_is_routine() {
-        for h in [Host::ServerHp, Host::MediaServer] {
+        for h in [Host::HomeServer, Host::MediaServer] {
             let p = plan(h);
             assert_eq!(wren_ops::validate(&p).unwrap(), p, "in validated form");
             assert!(wren_ops::auto_ok(&p));
