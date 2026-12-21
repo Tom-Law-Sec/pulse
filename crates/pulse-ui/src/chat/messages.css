@@ -1,0 +1,53 @@
+/* The chat's layout and messages. Package P2. All values come from tokens.css. */
+.chat { display: flex; flex-direction: column; gap: var(--sp-3); padding-bottom: calc(var(--touch) + var(--sp-6)); }
+.chat-head { display: flex; align-items: center; gap: var(--sp-3); }
+.chat-empty { text-align: center; padding: var(--sp-4) 0; }
+.msgs { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: var(--sp-2); }
+.msg { max-width: 85%; padding: var(--sp-2) var(--sp-3); border-radius: var(--r-lg); overflow-wrap: anywhere; }
+.msg.wren { align-self: flex-start; background: var(--surface-1); border: 1px solid var(--border); border-bottom-left-radius: var(--r-xs); }
+.msg.me { align-self: flex-end; background: var(--surface-2); color: var(--text); border-bottom-right-radius: var(--r-xs); }
+.msg:empty::after, .msg.wren > :only-child:empty::after { content: "…"; }
+.msg.sys { align-self: center; max-width: 100%; text-align: center; font-size: var(--fs-sm); }
+.msgs { margin-top: 0; }
+.msg.wren { max-width: 92%; }
+.msg.me.open, .msg.wren.open { border-color: var(--border-strong); }
+.own-text { margin: 0; white-space: pre-wrap; }
+.offscreen { position: fixed; left: -9999px; top: 0; }
+.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.plain-list { margin: 0; padding-left: var(--sp-4); }
+.edit-box { width: 100%; padding: var(--sp-3); border: 1px solid var(--border); border-radius: var(--r-md); background: var(--surface-2); resize: vertical; }
+/* Markdown, sanitised in Rust. Only the tags the profile allows. */
+.prose { display: flex; flex-direction: column; gap: var(--sp-2); min-width: 0; }
+.prose:empty { display: none; }
+.prose .md > :first-child { margin-top: 0; }
+.prose .md > :last-child { margin-bottom: 0; }
+.prose p, .prose ul, .prose ol, .prose blockquote, .prose h1, .prose h2, .prose h3, .prose h4, .prose h5, .prose h6 { margin: 0 0 var(--sp-2); }
+.prose h1, .prose h2, .prose h3, .prose h4, .prose h5, .prose h6 { font-size: var(--fs-md); font-weight: var(--fw-medium); }
+.prose ul, .prose ol { padding-left: var(--sp-5); }
+.prose a { color: var(--accent-text); text-decoration: underline; text-underline-offset: 2px; }
+.prose blockquote { padding-left: var(--sp-3); border-left: 2px solid var(--border-strong); color: var(--text-muted); }
+.prose code { font-family: var(--font-mono); font-size: 0.9em; padding: 0 var(--sp-1); border-radius: var(--r-xs); background: var(--surface-2); }
+.prose .code { margin: 0 0 var(--sp-2); border: 1px solid var(--border); border-radius: var(--r-md); background: var(--bg); overflow: hidden; }
+.prose .code-head { display: flex; align-items: center; justify-content: space-between; padding: 0 var(--sp-2) 0 var(--sp-3); background: var(--surface-2); font-family: var(--font-mono); font-size: var(--fs-xs); color: var(--text-muted); }
+.prose .code-copy { min-width: var(--touch); min-height: var(--touch); padding: 0 var(--sp-2); border: 0; background: none; color: var(--accent-text); font-size: var(--fs-sm); }
+.prose .code pre { margin: 0; padding: var(--sp-3); overflow-x: auto; border: 0; border-radius: 0; background: none; font-size: var(--fs-xs); line-height: var(--lh-xs); }
+.prose .code code, .prose pre.plain { padding: 0; background: none; font-size: var(--fs-xs); line-height: var(--lh-xs); }
+.prose ul { list-style: disc; }
+.prose ul ul { list-style: circle; }
+.prose ul ul ul { list-style: square; }
+.prose ol { list-style: decimal; }
+.prose pre.plain { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; font-family: var(--font-mono); }
+.prose table { display: block; max-width: 100%; overflow-x: auto; border-collapse: collapse; font-size: var(--fs-sm); }
+.prose th, .prose td { overflow-wrap: normal; padding: var(--sp-1) var(--sp-2); border: 1px solid var(--border); text-align: left; }
+.prose th { background: var(--surface-2); font-weight: var(--fw-medium); }
+.plain-text { margin: 0; white-space: pre-wrap; }
+/* The row under a message: quiet, 44 px targets. */
+.acts { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-1); margin: var(--sp-1) calc(var(--sp-2) * -1) calc(var(--sp-2) * -1); color: var(--text-faint); }
+.act { display: inline-grid; place-items: center; min-width: var(--touch); min-height: var(--touch); border: 0; border-radius: var(--r-md); background: none; color: var(--text-muted); }
+.act:active { background: var(--surface-3); }
+.model-tag { margin-left: auto; padding-right: var(--sp-2); font-family: var(--font-mono); font-size: var(--fs-xs); color: var(--text-faint); overflow-wrap: anywhere; }
+.jump { position: fixed; right: var(--sp-3); bottom: calc(var(--composer-h, calc(var(--touch) + var(--sp-6))) + var(--sp-4)); z-index: 4; display: inline-flex; align-items: center; gap: var(--sp-2); min-height: var(--touch); padding: 0 var(--sp-4); border: 1px solid var(--border-strong); border-radius: var(--r-full); background: var(--surface-2); color: var(--text); box-shadow: var(--highlight); }
+.chat-sheet { display: flex; flex-direction: column; gap: var(--sp-3); }
+.link-host { margin: 0; font-size: var(--fs-lg); line-height: var(--lh-lg); font-weight: var(--fw-medium); overflow-wrap: anywhere; }
+.link-url { margin: 0; font-family: var(--font-mono); font-size: var(--fs-xs); color: var(--text-muted); overflow-wrap: anywhere; }
+@media (prefers-reduced-motion: reduce) { .tool-chev { transition: none; } }

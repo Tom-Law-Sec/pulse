@@ -1,0 +1,33 @@
+# wren-execd: runs owner-approved Wren plans as root, once each. Started by wren-execd.socket.
+[Unit]
+Description=Wren executor (runs owner-approved and routine plans as root)
+Requires=wren-execd.socket
+After=wren-execd.socket network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+# Only this uid (the hub's user, `id -u <hub user>`) is served; everyone else in pulse-ops is
+# refused after an SO_PEERCRED check. Fill it in at deploy: wren-execd will not start without it.
+Environment=WREN_EXECD_ALLOW_UID=
+ExecStart=/usr/local/bin/wren-execd --allow-uid ${WREN_EXECD_ALLOW_UID} --ledger /var/lib/wren-execd/ledger.jsonl --stop-flag /var/lib/wren-ops/stop
+# Only units named in /etc/wren-execd/restartable (--restartable PATH to move it) can be restarted:
+# root-owned, not group/world-writable, `[home-server]` and `[media-server]` sections, one name per
+# line. Read on every request, so edits need no restart; missing = no units. Containers need no
+# list: routine ones restart and update without a tap, databases, auth, finance and the like
+# (wren_ops::needs_tap) only with one. /etc/wren-execd/tap (--tap PATH, optional, same format)
+# adds containers that need a tap.
+# Creates /var/lib/wren-execd (root only) for the ledger.
+StateDirectory=wren-execd
+StateDirectoryMode=0700
+
+# Hardening. Plans must still run systemctl, docker and ssh as root, so the filesystem stays
+# writable (no ProtectSystem=strict) and address families stay open (ssh needs AF_INET/AF_INET6).
+# No setuid binary or capability gain is needed: commands run as root already, and sudo runs on
+# the media server, not here.
+NoNewPrivileges=yes
+# Shell steps get their own /tmp: no clash with, or leftovers in, the host's /tmp.
+PrivateTmp=yes
+# Plans have no business writing to home directories; ssh reads its key and known_hosts from
+# /etc/wren-execd, so read-only /root is enough.
+ProtectHome=read-only

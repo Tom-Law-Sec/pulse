@@ -1,0 +1,15 @@
+# wren-execd's socket. Only root and the group pulse-ops (the hub's user joins it) can connect.
+# The group must exist before this unit starts: `groupadd --system pulse-ops`.
+[Unit]
+Description=Wren executor socket
+
+[Socket]
+ListenStream=/run/wren-execd.sock
+SocketUser=root
+SocketGroup=pulse-ops
+SocketMode=0660
+# Accept=no (the default): one daemon takes connections one at a time, so plans never overlap.
+Accept=no
+
+[Install]
+WantedBy=sockets.target

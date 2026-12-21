@@ -1,0 +1,13 @@
+[package]
+name = "pulse-mcp"
+description = "Wren's MCP server (stdio) for Pulse: forwards tool calls to pulse-hub over a Unix socket."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+serde_json.workspace = true
+
+[dev-dependencies]
+pulse-core = { path = "../pulse-core" }
+pulse-hub = { path = "../pulse-hub" }

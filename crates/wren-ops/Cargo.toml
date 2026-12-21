@@ -1,0 +1,11 @@
+[package]
+name = "wren-ops"
+description = "Wren approvals: shared plan model, validation and digest (pulse-hub and wren-execd)."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+serde = { workspace = true, features = ["derive"] }
+serde_json.workspace = true
+sha2 = "0.10"

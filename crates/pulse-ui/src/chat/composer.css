@@ -1,0 +1,59 @@
+/* The message field and what sits on it. Package P3. All values come from tokens.css.
+   --composer-h is the composer's height, set by composer.rs. */
+.composer {
+  position: fixed; left: 0; right: 0; bottom: 0; z-index: 3; display: flex; flex-direction: column; gap: var(--sp-2);
+  padding: var(--sp-2) var(--sp-3); background: var(--bar-bg); border-top: 1px solid var(--border);
+}
+.chat { padding-bottom: calc(var(--composer-h, var(--touch)) + var(--sp-5)); }
+.waiting { position: fixed; left: 0; right: 0; bottom: var(--composer-h, calc(var(--touch) + var(--sp-4))); z-index: 3; margin: 0; padding: var(--sp-1) var(--sp-3); text-align: center; background: var(--bar-bg); color: var(--accent-text); }
+
+/* Buttons stay at the bottom, under the thumb, while the text grows upwards. */
+.composer-row { display: flex; align-items: flex-end; gap: var(--sp-1); }
+.composer textarea {
+  flex: 1; min-width: 0; min-height: var(--touch); max-height: 40vh; field-sizing: content; resize: none;
+  padding: var(--sp-2) var(--sp-3); border: 1px solid var(--border); border-radius: var(--r-md); background: var(--surface-2);
+  color: var(--text); font: inherit; line-height: 26px;
+}
+.composer-send { flex: none; background: var(--primary-bg); color: var(--primary-fg); }
+.composer-send:active { background: var(--primary-bg); transform: scale(0.96); }
+.composer-send:disabled { background: var(--surface-2); color: var(--text-faint); }
+.composer-note { margin: 0; font-size: var(--fs-sm); line-height: var(--lh-sm); color: var(--text-muted); }
+
+.commands { list-style: none; margin: 0; padding: 0; max-height: 40vh; overflow: auto; }
+.commands .row { padding: 6px var(--sp-2); flex-wrap: wrap; column-gap: var(--sp-3); row-gap: 0; }
+
+.attached { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: var(--sp-1); max-height: 30vh; overflow: auto; }
+.attachment { display: flex; flex: none; align-items: center; gap: var(--sp-2); min-height: var(--touch); padding-left: var(--sp-2); border-radius: var(--r-md); background: var(--surface-1); }
+.attachment > svg, .attachment > .spin, .file > svg { flex: none; width: var(--icon); height: var(--icon); color: var(--text-muted); }
+.attachment > .spin svg { display: block; width: 100%; height: 100%; }
+.attachment img { flex: none; object-fit: cover; border-radius: var(--r-xs); }
+.attachment-text { flex: 1; min-width: 0; display: flex; flex-direction: column; font-size: var(--fs-sm); line-height: var(--lh-sm); }
+.attachment-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.attachment-status { font-size: var(--fs-xs); line-height: var(--lh-xs); color: var(--text-muted); }
+.attachment.failed > svg, .attachment.failed .attachment-status { color: var(--error-text); }
+
+.sources { display: grid; grid-template-columns: repeat(3, 1fr); gap: var(--sp-2); }
+.source {
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: var(--sp-1); min-height: 72px;
+  border: 1px solid var(--border); border-radius: var(--r-md); background: var(--surface-2); color: var(--text); font-size: var(--fs-sm);
+}
+.source:active { background: var(--surface-3); }
+.source svg { width: var(--icon); height: var(--icon); }
+.options { row-gap: var(--sp-3); } /* room for the chips' 44px hit areas */
+
+/* Files in a message. A file's whole name is shown: its ending says what it is. */
+.files { list-style: none; margin: var(--sp-2) 0 0; padding: 0; display: flex; flex-direction: column; gap: var(--sp-2); }
+.file { display: flex; align-items: center; gap: var(--sp-2); min-height: var(--touch); }
+.file-name { overflow-wrap: anywhere; }
+.file-caution { margin: 0; font-size: var(--fs-sm); line-height: var(--lh-sm); color: var(--warn); }
+.picture { min-height: 180px; display: flex; flex-direction: column; align-items: flex-start; justify-content: center; gap: var(--sp-2); }
+.picture-wait { width: 240px; max-width: 100%; height: 180px; border-radius: var(--r-md); background: var(--surface-2); }
+.picture-open { display: block; padding: 0; border: 0; background: none; border-radius: var(--r-md); overflow: hidden; }
+.picture-open img { display: block; width: 240px; max-width: 100%; height: 180px; object-fit: cover; }
+.picture-full { width: 100%; max-height: 60vh; object-fit: contain; }
+
+/* Turned on is plain to see: a filled chip with a tick, not just a lighter edge. */
+.options .chip.selected { background: var(--primary-bg); border-color: var(--primary-bg); color: var(--primary-fg); font-weight: var(--fw-medium); box-shadow: none; }
+.options .chip.selected::before { content: "\2713\00a0"; }
+.composer textarea::placeholder { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.composer-note.offline { color: var(--accent-text); }

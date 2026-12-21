@@ -1,0 +1,12 @@
+[package]
+name = "seed-demo"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "Writes a Pulse database filled with synthetic demo data (same generator as the app's \"Load demo data\")."
+
+[dependencies]
+pulse-core.workspace = true
+pulse-types.workspace = true
+chrono = { workspace = true, features = ["clock"] }

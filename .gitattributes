@@ -1,0 +1,4 @@
+# Fixtures keep their exact bytes (CRLF, BOM, Windows-1252): line endings are part of what they test.
+fixtures/** -text
+# Hub test fixtures keep LF on Windows checkouts.
+crates/pulse-hub/tests/fixtures/** -text

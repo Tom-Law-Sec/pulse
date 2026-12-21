@@ -1,0 +1,34 @@
+[package]
+name = "pulse-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+csv = "1.4"
+strsim = "0.11"
+regex = "1"
+encoding_rs = "0.8"
+reqwest = { version = "0.12.28", default-features = false, features = ["rustls-tls-webpki-roots", "json"] }
+ammonia = "4.2"
+pulldown-cmark = { version = "0.13.6", default-features = false, features = ["html"] }
+quick-xml = "0.42"
+rrule = "0.14"
+chrono-tz = "0.10"
+zip = { version = "9.9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+chrono.workspace = true
+pulse-types.workspace = true
+rusqlite = { version = "0.44", features = ["bundled", "chrono"] }
+serde = { workspace = true, features = ["derive"] }
+serde_json.workspace = true
+thiserror = "2"
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+sha2 = "0.10"
+uuid = { version = "1.29", features = ["v7"] }
+tokio = { version = "1", default-features = false, features = ["time"] }
+
+[dev-dependencies]
+caldav-mock = { path = "../../tools/caldav-mock" }
+pulse-hub = { path = "../pulse-hub" }
+wiremock = "0.6"
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }

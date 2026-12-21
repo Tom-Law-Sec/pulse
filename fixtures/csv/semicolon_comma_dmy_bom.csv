@@ -1,0 +1,8 @@
+﻿Kontoauszug;Girokonto
+Zeitraum;01.12.2026 - 14.12.2026
+
+Buchungstag;Empfänger;Verwendungszweck;Betrag (EUR)
+01.12.2026;Supermarkt Süd;Einkauf;-1.234,56
+02.12.2026;Bäckerei Müller;Brötchen;-4,80
+14.12.2026;Arbeitgeber GmbH;Gehalt;3.100,00
+Kontostand;;;5.000,00

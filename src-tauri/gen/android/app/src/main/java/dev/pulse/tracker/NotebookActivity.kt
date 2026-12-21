@@ -1,0 +1,99 @@
+package dev.pulse.tracker
+
+import android.annotation.SuppressLint
+import android.content.Intent
+import android.graphics.Color
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.webkit.ValueCallback
+import android.webkit.WebChromeClient
+import android.webkit.WebResourceRequest
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
+import androidx.activity.addCallback
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
+
+/**
+ * D50: the user's Vela Notebook inside Pulse, like the Vela mobile app wraps Open WebUI.
+ * Its own native WebView, apart from Pulse's: no bridge to Pulse or its data, and it stays on
+ * the notebook's origin (sign-in included); any other link opens in the browser.
+ */
+class NotebookActivity : ComponentActivity() {
+  private var web: WebView? = null
+  private var pending: ValueCallback<Array<Uri>>? = null
+  private val pick = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { r ->
+    pending?.onReceiveValue(WebChromeClient.FileChooserParams.parseResult(r.resultCode, r.data))
+    pending = null
+  }
+
+  @SuppressLint("SetJavaScriptEnabled")
+  override fun onCreate(savedInstanceState: Bundle?) {
+    enableEdgeToEdge(SystemBarStyle.dark(Color.TRANSPARENT), SystemBarStyle.dark(Color.TRANSPARENT))
+    super.onCreate(savedInstanceState)
+    val start = Uri.parse(intent.getStringExtra(EXTRA_URL) ?: "")
+    if ((start.scheme != "https" && start.scheme != "http") || start.host.isNullOrEmpty()) {
+      finish()
+      return
+    }
+    val w = WebView(this)
+    web = w
+    with(w.settings) {
+      javaScriptEnabled = true
+      domStorageEnabled = true
+      allowFileAccess = false
+      allowContentAccess = false
+      if (Build.VERSION.SDK_INT >= 26) safeBrowsingEnabled = false // no URL lookups to Google
+    }
+    w.webViewClient = object : WebViewClient() {
+      override fun shouldOverrideUrlLoading(view: WebView, req: WebResourceRequest): Boolean {
+        if (sameOrigin(req.url, start)) return false
+        try {
+          startActivity(Intent(Intent.ACTION_VIEW, req.url).addCategory(Intent.CATEGORY_BROWSABLE))
+        } catch (_: Exception) {
+        }
+        return true
+      }
+    }
+    // shortcut: no DownloadListener, so page downloads (exports) do nothing; add one when the user needs exports on the phone.
+    // Adding sources: the page's file picker.
+    w.webChromeClient = object : WebChromeClient() {
+      override fun onShowFileChooser(view: WebView, cb: ValueCallback<Array<Uri>>, params: FileChooserParams): Boolean {
+        pending?.onReceiveValue(null)
+        pending = cb
+        return try {
+          pick.launch(params.createIntent())
+          true
+        } catch (_: Exception) {
+          pending = null
+          false
+        }
+      }
+    }
+    setContentView(w)
+    ViewCompat.setOnApplyWindowInsetsListener(w) { v, insets ->
+      val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
+      val ime = insets.getInsets(WindowInsetsCompat.Type.ime())
+      v.setPadding(bars.left, bars.top, bars.right, maxOf(bars.bottom, ime.bottom))
+      insets
+    }
+    onBackPressedDispatcher.addCallback(this) { if (w.canGoBack()) w.goBack() else finish() }
+    w.loadUrl(start.toString())
+  }
+
+  override fun onDestroy() {
+    web?.destroy()
+    super.onDestroy()
+  }
+
+  companion object {
+    const val EXTRA_URL = "url"
+
+    fun sameOrigin(a: Uri, b: Uri) = a.scheme == b.scheme && a.host == b.host && a.port == b.port
+  }
+}

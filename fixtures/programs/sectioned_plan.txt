@@ -1,0 +1,43 @@
+SPRING STRENGTH BLOCK — synthetic test plan
+Goal: test the parser with an ALL-CAPS sectioned plan (no real data)
+NUTRITION
+
+* Protein: 140-160g/day
+* No sugary drinks
+* Sleep: 8h
+
+TRAINING SPLIT (Tue/Thu/Sat)
+TUESDAY — PUSH
+
+* Bench press: 5x5
+* Overhead press: 3x8
+* Dips or close-grip bench: 3x10
+* Lateral raises: 3x15
+* Tricep pushdowns: 3x12
+
+THURSDAY - PULL
+
+* Deadlift: 3x5
+* Pull-ups or lat pulldown: 4x8
+* Dumbbell row: 3x10
+* Rear delt flyes or face pulls: 3x15
+* Bicep curls: 3x12
+
+SATURDAY — LEGS
+
+* Squat: 5x5
+* Bulgarian split squats: 3x8 per leg
+* Goblet or front squat: 3x10
+* Calf raises: 4x12
+* Plank: 3x60s
+* Hanging leg raises (or lying): 3x10
+
+PROGRESSION
+
+* Week 1: start at ~75% of best working weights
+* Add 2.5kg when every set hits the top of the range
+
+CARDIO (Mon/Wed, with mobility)
+
+* 2x/week: 25-35 min easy bike
+* Mobility 10-15 min: hips, upper back

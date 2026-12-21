@@ -1,0 +1,16 @@
+/* The conversation list. Package P2. All values come from tokens.css. */
+.thread-bar { display: flex; align-items: center; gap: var(--sp-1); margin-bottom: calc(var(--sp-2) * -1); position: sticky; top: 56px; z-index: 1; background: var(--bg); }
+.thread-open { flex: 1; min-width: 0; display: flex; align-items: center; gap: var(--sp-2); min-height: var(--touch); padding: 0 var(--sp-2); border: 0; border-radius: var(--r-md); background: none; color: var(--text); font-weight: var(--fw-medium); text-align: left; }
+.thread-open:active { background: var(--surface-2); }
+.thread-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dot { flex: none; width: 8px; height: 8px; border-radius: var(--r-full); background: var(--accent); }
+.thread-head { margin: var(--sp-3) 0 var(--sp-1); font-size: var(--fs-xs); line-height: var(--lh-xs); font-weight: var(--fw-medium); letter-spacing: 0.04em; text-transform: uppercase; color: var(--text-muted); }
+.thread-list { list-style: none; margin: 0; padding: 0; }
+.thread-item { display: flex; align-items: center; border-radius: var(--r-md); }
+.thread-item.current { background: var(--surface-2); }
+.thread-row { flex: 1; min-width: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 0 var(--sp-2); min-height: var(--row-2); padding: var(--sp-2) var(--sp-3); border: 0; background: none; color: var(--text); text-align: left; width: 100%; }
+.thread-name { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.thread-sub { flex-basis: 100%; font-size: var(--fs-sm); line-height: var(--lh-sm); color: var(--text-muted); overflow-wrap: anywhere; }
+.thread-row .dot { order: -1; }
+.thread-row .sr-only { order: -1; }
+mark { background: var(--accent-soft); color: var(--text); border-radius: var(--r-xs); }

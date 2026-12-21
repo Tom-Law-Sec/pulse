@@ -1,0 +1,31 @@
+[workspace]
+resolver = "3"
+members = ["crates/pulse-types", "crates/pulse-core", "crates/pulse-hub", "crates/pulse-mcp", "crates/wren-ops", "crates/wren-execd", "crates/pulse-ui", "src-tauri", "plugins/tauri-plugin-secrets", "plugins/tauri-plugin-scanner", "tools/exercise-seed", "tools/caldav-mock", "tools/seed-demo", "tools/licences"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+
+[workspace.dependencies]
+pulse-types = { path = "crates/pulse-types" }
+pulse-core = { path = "crates/pulse-core" }
+wren-ops = { path = "crates/wren-ops" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tauri-plugin-secrets = { path = "plugins/tauri-plugin-secrets" }
+tauri-plugin-scanner = { path = "plugins/tauri-plugin-scanner" }
+chrono = { version = "0.4", features = ["serde"] }
+
+# Smaller release builds (phone APK and pulse-hub): no debug symbols, whole-program LTO.
+# Full debug info for every dependency grew target/ to over 100 GB.
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
+
+[profile.release]
+strip = true
+lto = true
+codegen-units = 1

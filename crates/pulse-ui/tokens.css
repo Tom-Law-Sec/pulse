@@ -1,0 +1,126 @@
+/* Pulse design tokens, phase 3 direction A "Graphite and ember". Dark is the default theme.
+   Ramp and motion from unslop by Damir Sokolovsky (@heydamir), CC BY 4.0. Rationale: docs/UI_AUDIT.md. */
+
+@font-face { font-family: "Geist"; src: url("fonts/Geist-Regular.woff2") format("woff2"); font-weight: 400; font-display: block; }
+@font-face { font-family: "Geist"; src: url("fonts/Geist-Medium.woff2") format("woff2"); font-weight: 500; font-display: block; }
+@font-face { font-family: "Geist Mono"; src: url("fonts/GeistMono-Regular.woff2") format("woff2"); font-weight: 400; font-display: block; }
+@font-face { font-family: "Geist Mono"; src: url("fonts/GeistMono-Medium.woff2") format("woff2"); font-weight: 500; font-display: block; }
+
+:root {
+  color-scheme: dark;
+
+  /* surfaces: depth from steps and hairlines only */
+  --sidebar: #0f0f10;
+  --bg: #141415;
+  --surface-1: #19191b;     /* card */
+  --surface-2: #232325;     /* raised: inputs, active row, secondary button */
+  --surface-3: #2c2c2f;     /* pressed */
+  --border: rgb(237 237 237 / 0.08);
+  --border-strong: rgb(237 237 237 / 0.16);
+  --highlight: inset 0 1px 0 rgb(255 255 255 / 0.06);
+
+  /* text: primary / secondary / muted */
+  --text: #ededed;
+  --text-muted: #a1a1a6;    /* secondary: 6.8:1 on card */
+  --text-faint: #8b8b91;    /* muted meta: spec #85858b nudged to reach 4.5:1 on raised */
+
+  /* ember: Wren marks, focus ring, one key figure per screen */
+  --accent: #e8954a;
+  --accent-text: #e8954a;   /* 7.4:1 on card */
+  --text-on-accent: #141415;
+  --primary-bg: #ededed;
+  --primary-fg: #141415;
+
+  /* semantics */
+  --success: #4cc38a;
+  --error: #e5484d;
+  --error-text: #ec5f63;    /* 4.8:1 on raised; #e5484d is 4.49 */
+  --warn: #d4b04c;
+  --success-soft: color-mix(in srgb, var(--success) 14%, transparent);
+  --error-soft: color-mix(in srgb, var(--error) 14%, transparent);
+  --warn-soft: color-mix(in srgb, var(--warn) 14%, transparent);
+  --accent-soft: color-mix(in srgb, var(--accent) 14%, transparent);
+  --scrim: rgb(0 0 0 / 0.6);
+
+  /* heatmap: ember scale (default) */
+  --heat-0: #232325;
+  --heat-1: #4a3322;
+  --heat-2: #7a4f2c;
+  --heat-3: #b67138;
+  --heat-4: #e8954a;
+
+  /* type: Geist for the interface, Geist Mono for times, counts, meta and figures */
+  --font: "Geist", system-ui, sans-serif;
+  --font-mono: "Geist Mono", ui-monospace, monospace;
+  --fs-xs: 12px;   --lh-xs: 16px;
+  --fs-sm: 13px;   --lh-sm: 20px;
+  --fs-md: 15px;   --lh-md: 22px;
+  --fs-lg: 20px;   --lh-lg: 28px;
+  --fs-xl: 28px;   --lh-xl: 32px;
+  --fw-regular: 400; --fw-medium: 500; --fw-bold: 500;
+
+  /* spacing: 4 px grid */
+  --sp-1: 4px; --sp-2: 8px; --sp-3: 12px; --sp-4: 16px; --sp-5: 24px; --sp-6: 32px; --sp-7: 48px;
+
+  /* radius: tags 4–6, controls 8–10, cards 14, Wren panel 16 */
+  --r-xs: 4px; --r-sm: 6px; --r-md: 10px; --r-lg: 14px; --r-xl: 16px; --r-full: 999px; --r-cell: 3px;
+
+  /* no glass, no shadows on dark */
+  --bar-bg: var(--bg);
+  --shadow-sheet: none;
+
+  /* motion: one curve */
+  --ease: cubic-bezier(0.22, 1, 0.36, 1);
+  --dur-fast: 150ms;   /* press, hover */
+  --dur-base: 200ms;   /* menus */
+  --dur-slow: 300ms;   /* drawer, sheets */
+
+  /* sizing */
+  --touch: 44px;
+  --row: 44px;
+  --row-2: 52px;
+  --icon: 18px;
+}
+
+/* GitHub green heatmap, Settings → Appearance */
+:root[data-heat="green"] {
+  --heat-1: #0e4429; --heat-2: #006d32; --heat-3: #26a641; --heat-4: #39d353;
+}
+
+:root[data-theme="light"] {
+  color-scheme: light;
+  --sidebar: #f4f4f5;
+  --bg: #fafafa;
+  --surface-1: #ffffff;
+  --surface-2: #f4f4f5;
+  --surface-3: #e9e9eb;
+  --border: rgb(23 23 23 / 0.08);
+  --border-strong: rgb(23 23 23 / 0.16);
+  --highlight: none;
+  --text: #171717;
+  --text-muted: #525252;
+  --text-faint: #6b6b6b;    /* graphite #737373 nudged: 4.85:1 on raised */
+  --accent: #e8954a;
+  --accent-text: #9a4f16;   /* darkened ember for text, 5.4:1 on raised */
+  --text-on-accent: #171717;
+  --primary-bg: #171717;
+  --primary-fg: #ffffff;
+  --success: #15803d;
+  --error: #dc2626;
+  --error-text: #b91c1c;
+  --warn: #9a5e06;      /* #a16207 was 4.48:1 on raised */
+  --scrim: rgb(23 23 23 / 0.4);
+  --heat-0: #ececee;
+  --heat-1: #f3d9bf;
+  --heat-2: #eab07a;
+  --heat-3: #d57f35;
+  --heat-4: #a8571a;
+  --shadow-sheet: 0 8px 24px rgb(0 0 0 / 0.06);
+}
+:root[data-theme="light"][data-heat="green"] {
+  --heat-1: #aceebb; --heat-2: #4ac26b; --heat-3: #2da44e; --heat-4: #116329;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root { --dur-fast: 0ms; --dur-base: 0ms; --dur-slow: 0ms; }
+}

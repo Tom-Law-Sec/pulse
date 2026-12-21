@@ -1,0 +1,36 @@
+/* Voice input, read-aloud and hands-free mode. Package P4. All values come from tokens.css. */
+
+/* Red and moving only while the microphone is on. */
+.rec { display: flex; align-items: center; gap: var(--sp-2); color: var(--text-muted); font-size: var(--fs-sm); line-height: var(--lh-sm); }
+.rec-dot { width: var(--sp-3); height: var(--sp-3); flex: none; border-radius: 50%; background: var(--border-strong); }
+.rec.on { color: var(--error-text); font-weight: var(--fw-medium); }
+.rec.on .rec-dot { background: var(--error); animation: rec-pulse 1.2s ease-in-out infinite; }
+@keyframes rec-pulse { 50% { opacity: 0.35; } }
+.rec-level { height: var(--sp-1); margin-top: var(--sp-1); border-radius: var(--r-full); background: var(--surface-3); overflow: hidden; }
+.rec-level > div { height: 100%; background: var(--error); transform: scaleX(0); transform-origin: left; transition: transform 80ms linear; }
+
+/* Lies over the message field while the owner dictates. */
+.dictation {
+  position: fixed; left: 0; right: 0; bottom: 0; z-index: 4; display: flex; align-items: center; gap: var(--sp-2);
+  min-height: calc(var(--touch) + 2 * var(--sp-2)); padding: var(--sp-2) var(--sp-3);
+  background: var(--bar-bg); border-top: 1px solid var(--error);
+}
+
+.read-aloud { display: flex; margin: 0 0 calc(-1 * var(--sp-1)) calc(-1 * var(--sp-3)); }
+
+.hands-free {
+  position: fixed; inset: 0; z-index: 12; display: flex; flex-direction: column; gap: var(--sp-4);
+  padding: var(--sp-5) var(--sp-4) var(--sp-4); background: var(--bg);
+}
+.hands-free-top { display: flex; flex-direction: column; align-items: center; gap: var(--sp-3); }
+.hands-free-top .rec { font-size: var(--fs-md); line-height: var(--lh-md); }
+.hands-free-top .rec-level { width: min(100%, 240px); }
+.hands-free-said { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: var(--sp-3); overflow-wrap: anywhere; }
+.hands-free-answer { min-width: 0; }
+.hands-free-actions { display: flex; gap: var(--sp-2); }
+.hands-free-actions > button { flex: 1; min-height: var(--row-2); }
+
+@media (prefers-reduced-motion: reduce) {
+  .rec.on .rec-dot { animation: none; }
+  .rec-level > div { transition: none; }
+}

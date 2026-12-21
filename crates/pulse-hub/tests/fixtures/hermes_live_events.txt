@@ -1,0 +1,24 @@
+: open
+
+id: 0
+data: {"event": "message.delta", "run_id": "run_1", "timestamp": 1797645018.1, "delta": "\n\nChecking", "seq": 0}
+
+id: 1
+data: {"event": "message.delta", "run_id": "run_1", "timestamp": 1797645018.2, "delta": " now.", "seq": 1}
+
+id: 2
+data: {"event": "tool.started", "run_id": "run_1", "timestamp": 1797645018.9, "tool": "terminal", "preview": "printf \"API_KEY=abc123def456ghi789\\nline2\" + 1 command", "tool_call_id": "X1XTt4DZgtMdlCz3GuTg4HZ1zpuhU5WL", "seq": 2}
+
+id: 3
+data: {"event": "tool.completed", "run_id": "run_1", "timestamp": 1797645019.0, "tool": "terminal", "duration": 0, "error": true, "tool_call_id": "X1XTt4DZgtMdlCz3GuTg4HZ1zpuhU5WL", "preview": "", "seq": 3}
+
+: keepalive
+
+id: 4
+data: {"event": "message.delta", "run_id": "run_1", "timestamp": 1797645019.4, "delta": "Done.", "seq": 4}
+
+id: 5
+data: {"event": "run.completed", "run_id": "run_1", "timestamp": 1797645019.5, "output": "Done.", "usage": {"input_tokens": 29268, "output_tokens": 56, "total_tokens": 29324}, "runtime": {"provider": "", "model": "", "route_source": "global"}, "completed": true, "partial": false, "interrupted": false, "seq": 5}
+
+: stream closed
+

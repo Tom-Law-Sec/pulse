@@ -1,0 +1,34 @@
+/* Wren's plans, questions and tool calls. After messages.css: .msg.card-msg undoes .msg.wren. Package P2. All values come from tokens.css. */
+.action-card { display: flex; flex-direction: column; gap: var(--sp-2); margin-top: var(--sp-2); padding: var(--sp-3); border: 1px solid var(--border); border-radius: var(--r-md); background: var(--surface-1); }
+.msg.card-msg { max-width: 100%; width: 100%; padding: 0; border: 0; background: none; }
+.msg.card-msg .action-card { margin-top: 0; }
+.card-meta { align-items: center; }
+.risk-chip { padding: 2px var(--sp-2); border: 1px solid var(--border); border-radius: var(--r-full); font-size: var(--fs-xs); color: var(--text-muted); }
+.risk-chip.high { border-color: var(--error); color: var(--error-text); }
+.steps.single { list-style: none; padding-left: 0; }
+.steps { margin: 0; padding-left: var(--sp-4); display: flex; flex-direction: column; gap: var(--sp-1); }
+pre.step-cmd { margin: 0; padding: var(--sp-2); border-radius: var(--r-xs); background: var(--surface-2); font-family: var(--font-mono); font-size: var(--fs-xs); white-space: pre-wrap; overflow-wrap: anywhere; }
+.step-label { display: block; font-size: var(--fs-xs); color: var(--warn); font-weight: 600; }
+.step-label.root { color: var(--error-text); }
+.card-detail { display: flex; gap: var(--sp-2); align-items: center; }
+.card-detail input { flex: 1; min-height: var(--touch); padding: 0 var(--sp-3); border: 1px solid var(--border); border-radius: var(--r-md); background: var(--surface-2); }
+.card-why { margin: 0 0 var(--sp-2); }
+.card-about { white-space: pre-wrap; overflow-wrap: anywhere; font-size: var(--fs-sm); line-height: var(--lh-sm); }
+
+/* Tool calls: one quiet line each, folded into one line when there are several. */
+.tools { align-self: stretch; margin-bottom: var(--sp-2); font-size: var(--fs-sm); line-height: var(--lh-sm); color: var(--text-muted); }
+.tools > summary, .tool > summary { list-style: none; }
+.tools > summary::-webkit-details-marker, .tool > summary::-webkit-details-marker { display: none; }
+.tool-line { display: flex; align-items: center; gap: var(--sp-2); min-height: var(--touch); cursor: pointer; }
+.tool-icon { display: inline-grid; place-items: center; flex: none; width: var(--icon); height: var(--icon); color: var(--text-faint); }
+.tool-name { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.tool-time { flex: none; font-family: var(--font-mono); font-size: var(--fs-xs); color: var(--text-faint); }
+.tool-chev { flex: none; display: inline-grid; color: var(--text-faint); transition: transform var(--dur-fast) var(--ease); }
+details[open] > summary > .tool-chev { transform: rotate(90deg); }
+.tool-list { margin-left: var(--sp-3); padding-left: var(--sp-3); border-left: 1px solid var(--border); }
+.tool-detail { display: flex; flex-direction: column; gap: var(--sp-1); padding: 0 0 var(--sp-2) calc(var(--icon) + var(--sp-2)); }
+.tool-detail pre { margin: 0; padding: var(--sp-2); border-radius: var(--r-xs); background: var(--surface-2); font-family: var(--font-mono); font-size: var(--fs-xs); line-height: var(--lh-xs); white-space: pre-wrap; overflow-wrap: anywhere; max-height: 12rem; overflow: auto; }
+.page-list { list-style: none; margin: 0; padding: 0; }
+.page-list .btn { width: 100%; justify-content: flex-start; text-align: left; height: auto; padding-block: var(--sp-2); }
+.page-list .btn > span { display: flex; flex-direction: column; align-items: flex-start; min-width: 0; overflow-wrap: anywhere; }
+.page-path { font-size: var(--fs-xs); color: var(--text-faint); }

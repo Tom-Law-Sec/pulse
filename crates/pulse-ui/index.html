@@ -1,0 +1,20 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <title>Pulse</title>
+    <!-- wasm-opt must accept what rustc emits for wasm32 by default (bulk memory etc.). -->
+    <link data-trunk rel="rust" data-wasm-opt="z" data-wasm-opt-params="--enable-bulk-memory --enable-nontrapping-float-to-int --enable-sign-ext --enable-mutable-globals" />
+    <link data-trunk rel="css" href="tokens.css" />
+    <link data-trunk rel="css" href="style.css" />
+    <link data-trunk rel="css" href="src/chat/messages.css" />
+    <link data-trunk rel="css" href="src/chat/cards.css" />
+    <link data-trunk rel="css" href="src/chat/composer.css" />
+    <link data-trunk rel="css" href="src/chat/threads.css" />
+    <link data-trunk rel="css" href="src/chat/voice.css" />
+    <link data-trunk rel="copy-dir" href="assets/wren" />
+    <link data-trunk rel="copy-dir" href="assets/fonts" />
+  </head>
+  <body></body>
+</html>

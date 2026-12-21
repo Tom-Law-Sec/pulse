@@ -1,0 +1,11 @@
+[package]
+name = "licences"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "Writes the in-app third-party licence list from `cargo metadata` (crates that ship in the app)."
+
+[dependencies]
+serde = { workspace = true, features = ["derive"] }
+serde_json.workspace = true

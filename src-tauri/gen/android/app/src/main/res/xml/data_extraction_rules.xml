@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- No cloud backup (allowBackup=false). Device-to-device transfer never copies the secrets
+     ciphertext: its Keystore key stays on the old phone, so it could not be decrypted (D6). -->
+<data-extraction-rules>
+    <device-transfer>
+        <exclude domain="sharedpref" path="pulse_secrets.xml" />
+    </device-transfer>
+</data-extraction-rules>

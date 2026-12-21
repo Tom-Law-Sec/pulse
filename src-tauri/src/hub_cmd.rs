@@ -1,0 +1,264 @@
+//! Wren hub (W2): pairing, sync and status. The device token goes hub → here →
+//! `tauri-plugin-secrets` and never reaches the webview. Nothing is sent until the phone is
+//! paired, and then only to the paired hub (pinned certificate).
+
+use crate::DbState;
+use crate::habits_cmd::with;
+use pulse_core::hub_client::{
+    HubClient, HubError, hub_pending, hub_sync, is_secret_key, parse_pairing,
+};
+use pulse_types::{HubStatus, SyncConflictEntry};
+use std::sync::atomic::{AtomicBool, Ordering};
+use tauri::{AppHandle, Manager, State};
+use tauri_plugin_scanner::{Mode, ScannerExt};
+use tauri_plugin_secrets::SecretsExt;
+
+pub(crate) const URL: &str = "hub.url";
+pub(crate) const FP: &str = "hub.fp";
+const LAST_OK: &str = "hub.last_ok_at";
+const LAST_ERR: &str = "hub.last_error";
+pub(crate) const TOKEN: &str = "hub.token";
+
+/// One hub sync at a time.
+#[derive(Default)]
+pub struct HubSyncState(AtomicBool);
+
+/// When `hub_tick` last synced, whether that failed, and the settings last sent.
+#[derive(Default)]
+pub struct HubTick(std::sync::Mutex<TickState>);
+
+#[derive(Default)]
+pub struct TickState {
+    last: Option<std::time::Instant>,
+    failed: bool,
+    sent: Vec<(String, String)>,
+}
+
+/// Pull Wren's writes this often while the app is open (a pull with nothing new is one small request).
+const PULL_EVERY: std::time::Duration = std::time::Duration::from_secs(10);
+
+fn now() -> String {
+    chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+}
+
+fn get(app: &AppHandle, k: &str) -> Result<Option<String>, String> {
+    let db = app.state::<DbState>();
+    with(&db, |d| d.sync_state(k)).map(|v| v.filter(|s| !s.is_empty()))
+}
+
+fn put(app: &AppHandle, k: &str, v: &str) -> Result<(), String> {
+    let db = app.state::<DbState>();
+    with(&db, |d| d.set_sync_state(k, v))
+}
+
+pub(crate) fn client(app: &AppHandle) -> Result<Option<HubClient>, String> {
+    let (Some(url), Some(fp)) = (get(app, URL)?, get(app, FP)?) else {
+        return Ok(None);
+    };
+    let Some(token) = app
+        .secrets()
+        .get(TOKEN)
+        .map_err(|_| "Couldn't read the hub token. Pair again in Settings.")?
+    else {
+        return Ok(None);
+    };
+    HubClient::new(&url, &fp, Some(token))
+        .map(Some)
+        .map_err(|e| e.to_string())
+}
+
+fn status(app: &AppHandle) -> Result<HubStatus, String> {
+    let paired = get(app, URL)?.is_some() && app.secrets().get(TOKEN).ok().flatten().is_some();
+    let last_error = get(app, LAST_ERR)?;
+    let db = app.state::<DbState>();
+    let conflicts = with(&db, |d| d.sync_conflicts(1000))?.len() as u32;
+    Ok(HubStatus {
+        paired,
+        online: paired && last_error.is_none() && get(app, LAST_OK)?.is_some(),
+        last_ok_at: get(app, LAST_OK)?,
+        last_error,
+        conflicts,
+    })
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub fn hub_status(app: AppHandle) -> Result<HubStatus, String> {
+    status(&app)
+}
+
+/// Opens the camera for the pairing QR. `None` if the user closed it.
+#[tauri::command(rename_all = "snake_case")]
+pub async fn hub_scan(app: AppHandle) -> Result<Option<String>, String> {
+    tauri::async_runtime::spawn_blocking(move || app.scanner().scan(Mode::Qr))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+/// Pairs with the hub from a scanned or pasted pairing code, then syncs once.
+#[tauri::command(rename_all = "snake_case")]
+pub async fn hub_pair(
+    app: AppHandle,
+    code: String,
+    device_name: String,
+) -> Result<HubStatus, String> {
+    let p = parse_pairing(&code).map_err(|e| e.to_string())?;
+    let name = if device_name.trim().is_empty() {
+        "Pulse phone".into()
+    } else {
+        device_name
+    };
+    let reply = HubClient::new(&p.url, &p.fingerprint, None)
+        .map_err(|e| e.to_string())?
+        .pair(&p.code, &name)
+        .await
+        .map_err(|e| match e {
+            HubError::Auth => {
+                "The hub didn't accept that code. It may have expired: run `pulse-hub pair` again."
+                    .to_string()
+            }
+            e => e.to_string(),
+        })?;
+    app.secrets()
+        .set(TOKEN, &reply.token)
+        .map_err(|_| "Couldn't save the hub token in the Android Keystore.")?;
+    put(&app, URL, &p.url)?;
+    put(&app, FP, &p.fingerprint)?;
+    put(&app, LAST_ERR, "")?;
+    log::info!("hub: paired");
+    crate::wren_service(&app, true);
+    hub_sync_now(app).await
+}
+
+/// Opens Android's "ignore battery optimisation" prompt, so the Wren service isn't paused.
+#[tauri::command(rename_all = "snake_case")]
+pub fn hub_battery(app: AppHandle) {
+    crate::wren_battery(&app);
+}
+
+/// Forgets the hub on this phone. Local data stays; revoke the device on the hub too.
+#[tauri::command(rename_all = "snake_case")]
+pub fn hub_unpair(app: AppHandle) -> Result<HubStatus, String> {
+    crate::wren_service(&app, false);
+    crate::wren_cmd::end_feed(&app);
+    let _ = app.secrets().delete(TOKEN);
+    for k in [URL, FP, LAST_OK, LAST_ERR] {
+        put(&app, k, "")?;
+    }
+    status(&app)
+}
+
+/// Syncs if paired. Returns the status either way: an offline hub is a status, not an error.
+#[tauri::command(rename_all = "snake_case")]
+pub async fn hub_sync_now(app: AppHandle) -> Result<HubStatus, String> {
+    Ok(sync_once(&app).await?.0)
+}
+
+/// Called by the UI every few seconds. Syncs right after a local change (offline changes go
+/// out on reconnect), and every 10 s to pull Wren's writes; after a failure it waits 10 s.
+/// Returns the status and how many rows came in, or None when nothing ran.
+#[tauri::command(rename_all = "snake_case")]
+pub async fn hub_tick(
+    app: AppHandle,
+    tz: String,
+    prefs: Vec<(String, String)>,
+) -> Result<Option<(HubStatus, u32)>, String> {
+    if get(&app, URL)?.is_none() {
+        return Ok(None);
+    }
+    let pending = {
+        let db = app.state::<DbState>();
+        hub_pending(&db).map_err(|e| e.to_string())?
+    };
+    let due = {
+        let t = app.state::<HubTick>();
+        let t = t.0.lock().map_err(|_| "tick lock")?;
+        match t.last {
+            None => true,
+            Some(at) if t.failed || !pending => at.elapsed() >= PULL_EVERY,
+            Some(_) => true,
+        }
+    };
+    if !due {
+        return Ok(None);
+    }
+    let (status, pulled) = sync_once(&app).await?;
+    let ok = status.last_error.is_none();
+    {
+        let t = app.state::<HubTick>();
+        let mut t = t.0.lock().map_err(|_| "tick lock")?;
+        t.last = Some(std::time::Instant::now());
+        t.failed = !ok;
+    }
+    if ok {
+        push_settings(&app, tz, prefs).await;
+    }
+    Ok(Some((status, pulled)))
+}
+
+/// Sends the phone's non-secret settings when they changed since the last send.
+async fn push_settings(app: &AppHandle, tz: String, prefs: Vec<(String, String)>) {
+    let Ok(mut v) = ({
+        let db = app.state::<DbState>();
+        with(&db, |d| d.settings_all())
+    }) else {
+        return;
+    };
+    v.push(("tz".into(), tz));
+    v.extend(
+        prefs
+            .into_iter()
+            .filter(|(k, x)| k.starts_with("ui.") && x.len() <= 100),
+    );
+    v.retain(|(k, _)| !is_secret_key(k));
+    let fresh = {
+        let t = app.state::<HubTick>();
+        let Ok(t) = t.0.lock() else { return };
+        t.sent != v
+    };
+    let Ok(Some(c)) = client(app) else { return };
+    if fresh && c.push_settings(&v).await.is_ok() {
+        let t = app.state::<HubTick>();
+        if let Ok(mut t) = t.0.lock() {
+            t.sent = v;
+        }
+    }
+}
+
+async fn sync_once(app: &AppHandle) -> Result<(HubStatus, u32), String> {
+    let Some(c) = client(app)? else {
+        return Ok((status(app)?, 0));
+    };
+    let flag = app.state::<HubSyncState>();
+    if flag.0.swap(true, Ordering::SeqCst) {
+        return Ok((status(app)?, 0));
+    }
+    let res = {
+        let db = app.state::<DbState>();
+        hub_sync(&db, &c).await
+    };
+    flag.0.store(false, Ordering::SeqCst);
+    let mut pulled = 0;
+    match res {
+        Ok(r) => {
+            log::info!(
+                "hub sync: pushed {} pulled {} conflicts {}",
+                r.pushed,
+                r.pulled,
+                r.conflicts
+            );
+            pulled = r.pulled;
+            put(app, LAST_OK, &now())?;
+            put(app, LAST_ERR, "")?;
+        }
+        Err(e) => {
+            log::info!("hub sync failed: {e}");
+            put(app, LAST_ERR, &e.to_string())?;
+        }
+    }
+    Ok((status(app)?, pulled))
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub fn hub_conflicts(db: State<'_, DbState>) -> Result<Vec<SyncConflictEntry>, String> {
+    with(&db, |d| d.sync_conflicts(200))
+}

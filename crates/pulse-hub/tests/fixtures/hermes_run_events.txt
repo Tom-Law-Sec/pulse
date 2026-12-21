@@ -1,0 +1,32 @@
+: open
+
+id: 1
+data: {"event": "run.queued", "run_id": "run_abc", "timestamp": 1765900000.1, "seq": 1}
+
+id: 2
+data: {"event": "run.started", "run_id": "run_abc", "timestamp": 1765900000.2, "seq": 2}
+
+id: 3
+data: {"event": "tool.started", "run_id": "run_abc", "timestamp": 1765900001.0, "tool": "terminal", "seq": 3}
+
+id: 4
+data: {"event": "message.delta", "run_id": "run_abc", "timestamp": 1765900002.0, "delta": "The media ", "seq": 4}
+
+id: 5
+data: {"event": "message.delta", "run_id": "run_abc", "timestamp": 1765900002.1, "delta": "server is ", "seq": 5}
+
+id: 6
+data: {"event": "message.delta", "run_id": "run_abc", "timestamp": 1765900002.2, "delta": "down.", "seq": 6}
+
+id: 7
+data: {"event": "approval.request", "run_id": "run_abc", "timestamp": 1765900003.0, "request_id": "req_1", "command": "systemctl restart jellyfin", "description": "restart jellyfin", "choices": ["once", "deny", "session", "always"], "seq": 7}
+
+id: 8
+data: {"event": "clarify.request", "run_id": "run_abc", "timestamp": 1765900004.0, "kind": "clarify", "prompt_id": "pr_9", "execution_generation": 3, "question": "Which disk?", "choices": [], "multi_select": false, "seq": 8}
+
+id: 9
+data: {"event": "message.delta", "run_id": "run_abc", "timestamp": 1765900005.0, "text": null, "seq": 9}
+
+id: 10
+data: {"event": "run.completed", "run_id": "run_abc", "timestamp": 1765900006.0, "completed": true, "partial": false, "interrupted": false, "seq": 10}
+

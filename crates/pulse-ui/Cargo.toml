@@ -1,0 +1,20 @@
+[package]
+name = "pulse-ui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+chrono.workspace = true
+pulse-types.workspace = true
+leptos = { version = "0.8", features = ["csr"] }
+wasm-bindgen = "0.2"
+wasm-bindgen-futures = "0.4"
+serde-wasm-bindgen = "0.6"
+console_error_panic_hook = "0.1"
+js-sys = "0.3"
+leptos_icons = "0.7"
+icondata = { version = "0.7", default-features = false, features = ["lucide"] }
+serde_json.workspace = true
+web-sys = { version = "0.3", features = ["ScrollIntoViewOptions", "ScrollLogicalPosition", "HtmlElement", "Performance", "History", "HtmlTextAreaElement", "Element", "Event", "EventTarget", "MouseEvent", "TouchEvent", "TouchList", "Touch", "Storage", "MediaQueryList", "Blob", "CanvasRenderingContext2d", "CssStyleDeclaration", "File", "FileList", "FileReader", "HtmlCanvasElement", "HtmlInputElement", "ImageBitmap", "IntersectionObserver", "IntersectionObserverEntry", "KeyboardEvent", "ResizeObserver"] }
+serde.workspace = true
