@@ -162,6 +162,75 @@ pub fn card_view(c: &ApprovalCard) -> CardText {
     }
 }
 
+/// Keep the action and its outcome visible. Command text belongs inside the disclosure.
+pub fn activity_line(card: &ApprovalCard) -> Option<String> {
+    if card.state == "pending" || !matches!(card.kind.as_str(), "plan" | "hermes_approval") {
+        return None;
+    }
+    let status = card_view(card).status?;
+    let host = card
+        .host
+        .as_deref()
+        .map(|h| format!(" on {h}"))
+        .unwrap_or_default();
+    let summary = card.summary.lines().next().unwrap_or("").trim();
+    let label = if summary.is_empty()
+        || card.kind != "plan"
+        || card.steps.iter().any(|s| summary.contains(s.as_str()))
+    {
+        "Command".into()
+    } else {
+        let mut short = summary.chars().take(100).collect::<String>();
+        if summary.chars().count() > 100 {
+            short.push('…');
+        }
+        short
+    };
+    Some(format!("{status}{host} · {label}"))
+}
+
+#[component]
+pub fn Activity(card: ApprovalCard, line: String, reason: Option<String>) -> impl IntoView {
+    let v = card_view(&card);
+    view! {
+        <details class="wren-activity">
+            <summary>{line}</summary>
+            {reason.map(|t|view!{<p>{t}</p>})}
+            <p>{v.summary}</p>
+            {v.steps.into_iter().map(|(s,_)|view!{<pre class="step-cmd">{s}</pre>}).collect_view()}
+            {v.result.into_iter().map(|(line,out)|view!{
+                <div class="card-result"><p class="t-sm">{line}</p>
+                {(!out.is_empty()).then(||view!{<pre class="step-cmd">{out}</pre>})}</div>
+            }).collect_view()}
+            {v.undo.map(|u|view!{<p class="muted t-sm">{format!("Undo: {u}")}</p>})}
+        </details>
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn action_summary_keeps_output_and_commands_in_details() {
+    let mut c = super::fixtures::card("plan", "pending", &["df -h"]);
+    assert_eq!(activity_line(&c), None);
+    c.summary = "Checked disk space\nextra".into();
+    c.result = Some(r#"{"steps":[{"text":"df -h","output":"raw disk report","exit":0}]}"#.into());
+    for state in ["done", "failed", "running"] {
+        c.state = state.into();
+        let line = activity_line(&c).unwrap();
+        assert!(
+            line.contains("Checked disk space")
+                && !line.contains("extra")
+                && !line.contains("raw")
+                && !line.contains("df -h")
+        );
+        assert_eq!(card_view(&c).result[0].1, "raw disk report");
+    }
+    c.summary = "df -h".into();
+    assert!(!activity_line(&c).unwrap().contains("df -h"));
+    c.kind = "hermes_clarify".into();
+    assert_eq!(activity_line(&c), None);
+}
+
 /// Wren's plan or question, verbatim (text nodes only), with the owner's answer buttons while
 /// it is pending. The buttons come after everything they are about, and no command scrolls in a box
 /// of its own, so the owner can't reach Approve without passing the whole text. `about`: what a plugin's card asks for, line by line.
@@ -255,10 +324,15 @@ mod tests {
         let src = include_str!("cards.rs");
         let css = include_str!("cards.css");
         assert!(!src.contains(concat!("<pre class=", "\"step\">")));
-        assert_eq!(
-            src.matches(concat!("<pre class=", "\"step-cmd\">")).count(),
-            2
-        );
+        let (activity, approval) = src.split_once("pub fn ApprovalBox(").unwrap();
+        for section in [activity, approval] {
+            assert_eq!(
+                section
+                    .matches(concat!("<pre class=", "\"step-cmd\">"))
+                    .count(),
+                2
+            );
+        }
         assert!(css.contains("pre.step-cmd {"));
         assert!(!css.contains("pre.step {"));
     }

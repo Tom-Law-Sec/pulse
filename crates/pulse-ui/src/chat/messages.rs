@@ -226,6 +226,34 @@ mod redo {
     }
 }
 
+// The hub also sends Wren a system note with the raw result of longer plans.
+fn plan_note(text: &str) -> Option<&'static str> {
+    if !text.starts_with("Plan ") {
+        return None;
+    }
+    Some(if text.contains("; result: failed") {
+        "Command report · Failed"
+    } else if text.contains("; result: done") {
+        "Command report · Completed"
+    } else {
+        "Plan details"
+    })
+}
+
+#[cfg(test)]
+#[test]
+fn command_reports_are_folded_without_hiding_alerts() {
+    assert_eq!(
+        plan_note("Plan abc on host [df]; result: done\nraw output"),
+        Some("Command report · Completed")
+    );
+    assert_eq!(
+        plan_note("Plan abc; result: failed\nerror"),
+        Some("Command report · Failed")
+    );
+    assert_eq!(plan_note("Storage warning"), None);
+}
+
 /// One entry of the hub's chat, followed by its id so a delta changes the text, not the list.
 fn entry_view(
     id: i64,
@@ -255,6 +283,9 @@ fn entry_view(
         ("card", Some(c)) => {
             // Hermes's reason for a command lives in the entry text, not the card.
             let why = (!e.text.is_empty() && e.text != c.summary).then(|| e.text.clone());
+            if let Some(line) = super::cards::activity_line(&c) {
+                return view! { <li id=format!("approval-{id}") class="msg wren card-msg"><super::cards::Activity card=c line=line reason=why/></li> }.into_any();
+            }
             let (about, why) = match from_plugin(&c) {
                 true => (why, None),
                 false => (None, why),
@@ -287,6 +318,10 @@ fn entry_view(
         ("error", _) => {
             view! { <li class="msg sys error-text" role="alert"><p>{move || text.get()}</p></li> }
                 .into_any()
+        }
+        ("system", _) if plan_note(&e.text).is_some() => {
+            let label = plan_note(&e.text).unwrap_or_default();
+            view! { <li class="msg sys muted"><details class="wren-activity"><summary>{label}</summary><pre class="step-cmd">{move || text.get()}</pre></details></li> }.into_any()
         }
         ("system", _) => {
             view! { <li class="msg sys muted"><p>{move || text.get()}</p></li> }.into_any()
