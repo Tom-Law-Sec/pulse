@@ -375,7 +375,7 @@ pub fn WorkoutsScreen() -> impl IntoView {
                     on_click=Callback::new(move |_| nav.push(Screen::ProgramPaste))/>
                 <ListRow title="Exercise library".into() subtitle="Search, filter, add your own".into() icon=icondata::LuBookOpen chevron=true
                     on_click=Callback::new(move |_| nav.push(Screen::Exercises(None)))/>
-                <ListRow title="Garmin tactix 7".into() subtitle="Direct sync · steps · heart rate".into() icon=icondata::LuWatch chevron=true
+                <ListRow title="Watch & imports".into() subtitle="Samsung Health · Garmin Connect · Bluetooth".into() icon=icondata::LuWatch chevron=true
                     on_click=Callback::new(move |_| nav.push(Screen::GbImport))/>
             </div>
             <section class="section">
@@ -1367,6 +1367,12 @@ fn gb_offset() -> i32 {
 pub fn gb_auto_install(ctx: Ctx) {
     let run = move || {
         spawn_local(async move {
+            if let Ok(v) =
+                ipc::call::<_, serde_json::Value>("health_connect", &json!({"action":"auto"})).await
+                && v["changed"].as_u64().unwrap_or_default() > 0
+            {
+                ctx.refresh.try_update(|n| *n += 1);
+            }
             match ipc::call::<_, Option<GbResult>>(
                 "watch_sync",
                 &json!({"utc_offset_s":gb_offset()}),
@@ -1547,6 +1553,7 @@ pub fn GbImportScreen() -> impl IntoView {
     };
     view! {
         <div class="stack-lg">
+            <HealthConnectCard/>
             <WatchHeart/>
             <GbAutoCard/>
             <p class="t-sm muted">"Choose a Garmin activity .fit file or a Gadgetbridge database or export zip. Files stay on this phone."</p>
@@ -1667,6 +1674,68 @@ pub fn MediaPackCard() -> impl IntoView {
                     </div>
                 }.into_any(),
             }}
+        </Card>
+    }
+}
+
+#[component]
+fn HealthConnectCard() -> impl IntoView {
+    let ctx = use_ctx();
+    let state = RwSignal::new(serde_json::Value::Null);
+    let busy = RwSignal::new(false);
+    let request = move |action: &'static str| {
+        if busy.get_untracked() {
+            return;
+        }
+        busy.set(true);
+        spawn_local(async move {
+            let value =
+                ipc::call::<_, serde_json::Value>("health_connect", &json!({"action":action}))
+                    .await
+                    .unwrap_or_else(|_| json!({"status":"error"}));
+            if value["changed"].as_u64().unwrap_or_default() > 0 {
+                ctx.refresh.try_update(|n| *n += 1);
+            }
+            state.try_set(value);
+            busy.try_set(false);
+        })
+    };
+    request("status");
+    let linked = move || state.with(|v| matches!(v["source"].as_str(), Some("samsung" | "garmin")));
+    view! {
+        <Card title="Health Connect">
+            <p class="t-sm muted">"Keep your watch paired with its app. Allow that app to write to Health Connect, then pick one source below. Pulse reads steps, heart rate, active calories and workouts from today and yesterday. Paired hubs share imported data with Wren."</p>
+            <p class="heart-reading" role="status">{move ||state.with(|v|{
+                let name=match v["source"].as_str(){Some("samsung")=>"Samsung Health",Some("garmin")=>"Garmin Connect",_=>""};
+                match v["status"].as_str(){
+                    Some("unsupported")=>"Requires Android 14 or newer.".into(),
+                    Some("permission")=>format!("{name} · Allow access, then tap Sync now."),
+                    Some("ready")=>{
+                        let grants=v["grants"].as_u64().unwrap_or_default();
+                        let count=v["sessions"].as_u64().unwrap_or_default();
+                        if v["days"]==0 && count==0 {format!("{name} · No recent records. Check sharing in both apps.")}
+                        else {format!("{name} · {count} workouts found · {grants}/4 permissions")}
+                    },
+                    Some("linked")=>format!("{name} · Checks every minute while Pulse is open"),
+                    Some("off")=>"Choose a source".into(),
+                    Some("busy")=>"Sync in progress".into(),
+                    Some(_)=>"Cannot read Health Connect. Check permissions and retry.".into(),
+                    None=>"Checking…".into()
+                }
+            })}</p>
+            {move || (state.get()["status"]!="unsupported").then(||view!{
+                <div class="row-wrap">
+                    <Button variant=Variant::Secondary on_click=Callback::new(move |_|request("samsung"))>"Samsung Health"</Button>
+                    <Button variant=Variant::Secondary on_click=Callback::new(move |_|request("garmin"))>"Garmin Connect"</Button>
+                </div>
+                {move ||linked().then(||view!{
+                    <div class="row-wrap">
+                        <Button busy=busy.into() on_click=Callback::new(move |_|request("sync"))>"Sync now"</Button>
+                        <Button variant=Variant::Ghost on_click=Callback::new(move |_|request("off"))>"Disconnect"</Button>
+                    </div>
+                })}
+                <Button variant=Variant::Ghost on_click=Callback::new(move |_|request("settings"))>"Health Connect settings"</Button>
+            })}
         </Card>
     }
 }

@@ -637,8 +637,8 @@ impl Db {
             if !matched && let Some(ms) = same_session {
                 matched=self.conn.query_row(
                     "SELECT EXISTS(SELECT 1 FROM workouts WHERE source='gadgetbridge' AND started_at=?1
-                     AND (?2 OR external_key LIKE 'fit:%') AND (deleted_at IS NULL OR external_key LIKE 'fit:%'))",
-                    params![iso(ms),k.starts_with("fit:")], |row|row.get(0))?;
+                     AND (?2 OR external_key LIKE 'fit:%' OR external_key LIKE 'hc:%') AND (deleted_at IS NULL OR external_key LIKE 'fit:%' OR external_key LIKE 'hc:%'))",
+                    params![iso(ms),k.starts_with("fit:") || k.starts_with("hc:")], |row|row.get(0))?;
             }
             if matched {
                 v.push(k.to_string());
@@ -731,7 +731,7 @@ impl Db {
         tx.execute(
             "INSERT INTO import_batches (id, kind, source_filename, profile, stats_json, created_at, updated_at)
              VALUES (?1, 'gadgetbridge', ?2, ?4, '{}', ?3, ?3)",
-            params![batch, file_name.chars().take(200).collect::<String>(), now, if data.sample_tables.iter().any(|t|t=="Garmin FIT") {"Garmin FIT"} else {"Gadgetbridge"}],
+            params![batch, file_name.chars().take(200).collect::<String>(), now, if data.sample_tables.iter().any(|t|t=="Health Connect") {"Health Connect"} else if data.sample_tables.iter().any(|t|t=="Garmin FIT") {"Garmin FIT"} else {"Gadgetbridge"}],
         )?;
         log_change(&tx, "import_batches", &batch, Op::Insert, source)?;
         let mut added = 0;

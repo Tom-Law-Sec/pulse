@@ -1,5 +1,8 @@
 package dev.pulse.tracker
 
+import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.LifecycleOwner
+import kotlinx.coroutines.launch
 import android.Manifest
 import android.annotation.SuppressLint
 import android.app.Activity
@@ -45,6 +48,20 @@ class UrlArgs {
 @TauriPlugin
 class WrenPlugin(private val activity: Activity) : Plugin(activity) {
   private val heart = WatchHeart(activity)
+  private var reader:HealthReader? = null
+
+  @Command
+  fun healthConnect(invoke:Invoke) {
+    if(Build.VERSION.SDK_INT < 34) {
+      invoke.resolve(JSObject().put("status","unsupported"))
+      return
+    }
+    val action=invoke.parseArgs(WatchArgs::class.java).action
+    (activity as LifecycleOwner).lifecycleScope.launch {
+      val hc=reader ?: HealthReader(activity).also { reader=it }
+      hc.run(action,invoke)
+    }
+  }
 
   @Command
   fun watchHeart(invoke: Invoke) {

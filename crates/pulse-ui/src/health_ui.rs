@@ -255,7 +255,10 @@ fn day_body(
         .filter(|a| a.merged_into.is_none())
         .collect();
     let calories: Vec<_> = active.iter().filter_map(|a| a.kcal).collect();
-    let burned = if calories.is_empty() {
+    let daily_active = metric("active_kcal");
+    let burned = if let Some(n) = daily_active {
+        format!("{n:.0}")
+    } else if calories.is_empty() {
         "—".to_string()
     } else {
         format!("{:.0}", calories.iter().sum::<f64>())
@@ -298,7 +301,7 @@ fn day_body(
     view! {
         <section class="health-board" aria-label="Daily activity">
             <div class="health-tile steps"><span><leptos_icons::Icon icon=icondata::LuFootprints/>"Steps"</span><b>{steps}</b><small>"Daily total"</small></div>
-            <div class="health-tile burn"><span><leptos_icons::Icon icon=icondata::LuFlame/>"Burned"</span><b>{burned}</b><small>"Workout kcal"</small></div>
+            <div class="health-tile burn"><span><leptos_icons::Icon icon=icondata::LuFlame/>"Burned"</span><b>{burned}</b><small>{if daily_active.is_some() {"Active kcal"} else {"Workout kcal"}}</small></div>
             <div class="health-tile pulse"><span><leptos_icons::Icon icon=icondata::LuHeart/>{pulse_label}</span><b>{pulse}</b><small>"Beats / min"</small></div>
             <div class="health-tile air"><span><leptos_icons::Icon icon=icondata::LuWind/>"VO₂ max"</span><b>{oxygen}</b><small>"mL / kg / min"</small></div>
             {recent}

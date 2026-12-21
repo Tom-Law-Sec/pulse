@@ -709,3 +709,32 @@ pub async fn watch_sync(app: AppHandle, utc_offset_s: i32) -> Result<Option<GbRe
     .await
     .map_err(|_| "Watch import interrupted.".to_string())?
 }
+
+#[tauri::command]
+pub async fn health_connect(app: AppHandle, action: String) -> Result<serde_json::Value, String> {
+    use crate::health_connect::Snapshot;
+    if !matches!(
+        action.as_str(),
+        "status" | "samsung" | "garmin" | "off" | "sync" | "settings" | "auto"
+    ) {
+        return Err("Unknown health action.".into());
+    }
+    let snapshot: Snapshot =
+        plugin(&app, "healthConnect", serde_json::json!({"action":action})).await?;
+    let mut result = serde_json::json!({"source":snapshot.source,"status":snapshot.status,"grants":snapshot.grants,"sessions":snapshot.sessions.len(),"days":snapshot.days.len()});
+    if snapshot.status == "ready" && matches!(action.as_str(), "sync" | "auto") {
+        let name = match snapshot.source.as_str() {
+            "samsung" => "Samsung Health",
+            "garmin" => "Garmin Connect",
+            _ => return Err("Choose a health source.".into()),
+        };
+        let data = snapshot.data();
+        if !data.activities.is_empty() || !data.daily_steps.is_empty() || !data.health.is_empty() {
+            let r = with(&app.state::<DbState>(), |db| {
+                db.gb_commit(&data, name, Source::Import)
+            })?;
+            result["changed"] = serde_json::json!(r.added + r.step_days + r.health_days);
+        }
+    }
+    Ok(result)
+}

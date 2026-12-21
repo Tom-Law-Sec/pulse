@@ -644,6 +644,10 @@ fn every_user_action_has_a_wren_tool() {
             "watch_sync",
             "phone Bluetooth cache import, verified through health.day and workouts.get",
         ),
+        (
+            "health_connect",
+            "Android source selection and consent stay on the phone; Wren reads imports via health.day and workouts.get",
+        ),
         ("gb_pick", "file picker; Wren reads imported activity"),
         ("gb_commit", "file import; Wren reads imported activity"),
         (
@@ -922,6 +926,48 @@ fn direct_watch_values_reach_health_day() {
     assert_eq!(
         data(&response)["metrics"],
         json!([["vo2_max", 47.5], ["watch_last_hr", 87.0]])
+    );
+}
+
+#[test]
+fn health_connect_values_reach_wren() {
+    let date = NaiveDate::from_ymd_opt(2026, 12, 21).unwrap();
+    let mut phone = Db::open_in_memory().unwrap();
+    let sample = pulse_core::gadgetbridge::GbData {
+        activities: vec![pulse_core::gadgetbridge::GbRaw {
+            external_key: "hc:1797840000000".into(),
+            start_ms: 1797840000000,
+            end_ms: 1797841800000,
+            local_date: date,
+            kind: "Run".into(),
+            avg_hr: Some(135),
+            max_hr: Some(162),
+            kcal: Some(221.),
+            steps: None,
+            sets: vec![],
+        }],
+        daily_steps: vec![(date, 3421)],
+        health: vec![
+            (date, "active_kcal".into(), 280.),
+            (date, "watch_last_hr".into(), 82.),
+        ],
+        sample_tables: vec!["Health Connect".into()],
+        ..Default::default()
+    };
+    phone
+        .gb_commit(&sample, "Samsung Health", Source::Import)
+        .unwrap();
+    let h = hub("health-connect");
+    push(&phone, &h);
+    let response = call(&h, "health.day", &json!({"date":date})).unwrap();
+    assert_eq!(data(&response)["steps"], 3421);
+    let id = data(&response)["activities"][0]["id"].as_str().unwrap();
+    let workout = call(&h, "workouts.get", &json!({"id":id})).unwrap();
+    assert_eq!(data(&workout)["summary"]["activity_type"], "Run");
+    assert_eq!(data(&workout)["summary"]["avg_hr"], 135);
+    assert_eq!(
+        data(&response)["metrics"],
+        json!([["active_kcal", 280.0], ["watch_last_hr", 82.0]])
     );
 }
 
