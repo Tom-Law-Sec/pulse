@@ -156,6 +156,8 @@ pub fn SettingsScreen() -> impl IntoView {
                     on_click=Callback::new(move |_| nav.push(Screen::Hub))/>
                 <ListRow title="Nextcloud calendar".into() subtitle="Account, calendars and sync log".into() chevron=true
                     on_click=Callback::new(move |_| nav.push(Screen::CaldavSettings))/>
+                <ListRow title="Education".into() subtitle="Notebook address and study tools".into() chevron=true
+                    on_click=Callback::new(move |_| nav.push(Screen::Education))/>
                 <ListRow title="Licences".into() subtitle="Open-source software and data in Pulse".into() chevron=true
                     on_click=Callback::new(move |_| nav.push(Screen::Licences))/>
                 <ListRow title="Developer".into() subtitle="Spike checks and style guide".into() chevron=true

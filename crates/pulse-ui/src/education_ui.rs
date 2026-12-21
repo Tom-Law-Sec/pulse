@@ -1,10 +1,10 @@
 //! Education: the user's Vela Notebook (opened inside Pulse in its own native WebView screen,
 //! never in this webview, D50) and how to study with Wren's exam tutor.
 
-use crate::components::{Button, Card, TextField, Variant};
-use crate::habits_ui::use_ctx;
+use crate::components::{Button, Card, TextField};
+use crate::habits_ui::Ctx;
 use crate::ipc;
-use crate::nav::{Screen, use_nav};
+use crate::nav::{Nav, Screen, use_nav};
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use serde_json::json;
@@ -34,86 +34,81 @@ const COMMANDS: [(&str, &str); 6] = [
     ),
 ];
 
+/// Launch the isolated native notebook over the current Pulse screen. Only
+/// first-time setup needs a navigation entry, so exiting never reveals a launcher.
+pub fn open_notebook(nav: Nav, ctx: Ctx) {
+    let source = nav.current();
+    spawn_local(async move {
+        let saved = ipc::call0::<Option<String>>("education_get").await;
+        if nav.current() != source {
+            return;
+        }
+        match saved {
+            Ok(Some(_)) => {
+                if let Err(e) = ipc::call0::<()>("education_open").await {
+                    ctx.error(e);
+                }
+            }
+            Ok(None) => nav.push(Screen::Education),
+            Err(e) => ctx.error(e),
+        }
+    });
+}
+
 #[component]
 pub fn EducationScreen() -> impl IntoView {
-    let ctx = use_ctx();
     let nav = use_nav();
-    let url = RwSignal::new(None::<String>);
-    let editing = RwSignal::new(true);
     let draft = RwSignal::new(String::new());
+    let busy = RwSignal::new(true);
     let err = RwSignal::new(None::<String>);
     spawn_local(async move {
-        if let Ok(u) = ipc::call0::<Option<String>>("education_get").await {
-            let saved = u.is_some();
-            editing.try_set(!saved);
-            if url.try_set(u).is_none()
-                && saved
-                && let Err(e) = ipc::call0::<()>("education_open").await
-            {
+        match ipc::call0::<Option<String>>("education_get").await {
+            Ok(u) => {
+                draft.try_set(u.unwrap_or_default());
+            }
+            Err(e) => {
                 err.try_set(Some(e));
             }
         }
+        busy.try_set(false);
     });
     let save = move |_| {
+        if busy.get_untracked() {
+            return;
+        }
+        busy.set(true);
         let address = draft.get_untracked();
         spawn_local(async move {
-            let r = ipc::call::<_, String>("education_set", &json!({ "url": address })).await;
-            match r {
-                Ok(u) => {
-                    err.try_set(None);
-                    editing.try_set(u.is_empty());
-                    let saved = !u.is_empty();
-                    if url.try_set(saved.then_some(u)).is_none()
-                        && saved
-                        && let Err(e) = ipc::call0::<()>("education_open").await
-                    {
+            let result = ipc::call::<_, String>("education_set", &json!({ "url": address })).await;
+            if busy.is_disposed() || nav.current() != Screen::Education {
+                return;
+            }
+            let result = match result {
+                Ok(url) if !url.is_empty() => ipc::call0::<()>("education_open").await,
+                Ok(_) => Ok(()),
+                Err(e) => Err(e),
+            };
+            if busy.try_set(false).is_none() && nav.current() == Screen::Education {
+                match result {
+                    Ok(()) => nav.back(),
+                    Err(e) => {
                         err.try_set(Some(e));
                     }
                 }
-                Err(e) => {
-                    err.try_set(Some(e));
-                }
             }
-        })
-    };
-    let open = move |_| {
-        spawn_local(async move {
-            if let Err(e) = ipc::call0::<()>("education_open").await {
-                ctx.error(e);
-            }
-        })
-    };
-    let change = move |_| {
-        draft.set(url.get_untracked().unwrap_or_default());
-        editing.set(true);
+        });
     };
     view! {
         <div class="stack-lg">
             <Card title="Vela Notebook">
-                {move ||err.get().filter(|_|!editing.get()).map(|e|view!{<p role="alert">{e}</p>})}
-                {move || if editing.get() {
-                    view! {
-                        <div class="study-guide">
+                <div class="study-guide">
                             <h3>"Connect your notebook"</h3>
                             <p>"1. Set up a self-hosted notebook such as Open Notebook on your server, or ask your administrator for access."</p>
                             <p>"2. Open it in your phone browser over HTTPS. If the server is private, connect to its VPN first."</p>
                             <p>"3. Paste the working notebook address below, without login details. Sign in on the notebook page."</p>
                         </div>
                         <TextField label="Notebook address" value=draft placeholder="https://…/notebook/" input_type="url" inputmode="url" error=Signal::derive(move || err.get())/>
-                        <div class="row-wrap">
-                            <Button on_click=Callback::new(save)>"Save and open"</Button>
-                            {url.get().is_some().then(|| view! { <Button variant=Variant::Ghost on_click=Callback::new(move |_| editing.set(false))>"Cancel"</Button> })}
-                        </div>
-                    }.into_any()
-                } else {
-                    view! {
-                        <p class="t-sm mono">{url.get().unwrap_or_default()}</p>
-                        <div class="row-wrap">
-                            <Button icon=icondata::LuBookOpen on_click=Callback::new(open)>"Return to notebook"</Button>
-                            <Button variant=Variant::Ghost on_click=Callback::new(change)>"Change address"</Button>
-                        </div>
-                    }.into_any()
-                }}
+                        <Button disabled=Signal::derive(move || busy.get()) on_click=Callback::new(save)>"Save and open"</Button>
             </Card>
             <Card title="Exam tutor with Wren">
                 <p class="t-sm muted">"Put lecture notes, past exams, homework and the textbook in Nextcloud under Study/<course>. Past exams matter most. Then tell Wren:"</p>

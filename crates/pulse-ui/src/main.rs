@@ -133,7 +133,14 @@ fn Sidebar(open: RwSignal<bool>) -> impl IntoView {
             <button class="drawer-item"
                 class:active=move || nav.section() == s1
                 aria-current=move || (nav.section() == s2).then_some("page")
-                on:click=move |_| { open.set(false); nav.tab(s3.clone()); }
+                on:click=move |_| {
+                    open.set(false);
+                    if s3 == Screen::Education {
+                        education_ui::open_notebook(nav, ctx);
+                    } else {
+                        nav.tab(s3.clone());
+                    }
+                }
             ><Icon icon=icon/><span>{label}</span>{move || count().map(|c| view! { <span class="mono">{c}</span> })}</button>
         }
     };
@@ -290,7 +297,7 @@ fn App() -> impl IntoView {
         Screen::Exercises(Some(_)) => "Add exercise".to_string(),
         Screen::GbImport => "Watch & imports".to_string(),
         Screen::Calendar => "Calendar".to_string(),
-        Screen::Education => "Education".to_string(),
+        Screen::Education => "Notebook settings".to_string(),
         Screen::EventEdit(..) => ctx.title.get().unwrap_or_default(),
         Screen::CaldavSettings => "Nextcloud calendar".to_string(),
         Screen::SyncLog => "Sync log".to_string(),

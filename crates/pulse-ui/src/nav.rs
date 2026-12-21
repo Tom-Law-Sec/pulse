@@ -68,7 +68,6 @@ impl Screen {
                 | Screen::Finance
                 | Screen::Notes
                 | Screen::Calendar
-                | Screen::Education
                 | Screen::Settings
         )
     }
