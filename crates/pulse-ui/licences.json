@@ -530,6 +530,11 @@
     "license": "MIT"
   },
   {
+    "name": "fitparser",
+    "version": "0.12.0",
+    "license": "MIT"
+  },
+  {
     "name": "flate2",
     "version": "1.1.11",
     "license": "MIT OR Apache-2.0"
@@ -1012,6 +1017,11 @@
   {
     "name": "next_tuple",
     "version": "0.1.0",
+    "license": "MIT"
+  },
+  {
+    "name": "nom",
+    "version": "8.0.0",
     "license": "MIT"
   },
   {

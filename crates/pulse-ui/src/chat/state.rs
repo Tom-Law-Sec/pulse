@@ -249,6 +249,7 @@ impl Chat {
                 c.connect();
             } else {
                 c.forget(MAIN);
+                c.asks.set(Vec::new());
                 c.conversations.set(Vec::new());
             }
         });
@@ -298,7 +299,8 @@ impl Chat {
             self.current.set(conversation.to_string());
         }
         self.more.set(false);
-        self.asks.set(Vec::new());
+        self.asks
+            .update(|a| a.retain(|e| e.conversation_id != conversation));
         self.cursor.set_value(0);
         self.oldest.set_value(0);
     }
@@ -480,7 +482,7 @@ impl Chat {
             let mut wait = 1000;
             while self.is_current(g) {
                 // The backoff resets only once the stream has carried something.
-                let flowed = StoredValue::new(false);
+                let flowed = std::rc::Rc::new(std::cell::Cell::new(false));
                 let r = match self.catch_up(g).await {
                     Ok(()) if !self.is_current(g) => break,
                     Ok(()) => {
@@ -491,8 +493,9 @@ impl Chat {
                             "conversation": self.current.get_untracked(),
                             "after": self.cursor.get_value(),
                         });
+                        let received = flowed.clone();
                         ipc::stream("wren_stream", &after, move |ev: ChatLive| {
-                            flowed.set_value(true);
+                            received.set(true);
                             self.on_live(g, ev)
                         })
                         .await
@@ -500,7 +503,7 @@ impl Chat {
                     }
                     Err(e) => Err(e),
                 };
-                if flowed.get_value() {
+                if flowed.get() {
                     wait = 1000;
                 }
                 match r {
@@ -532,6 +535,9 @@ impl Chat {
             .iter()
             .any(|c| self.current.with_untracked(|x| *x == c.id));
         self.conversations.set(list);
+        if down && !gone {
+            self.feed_err.set(None);
+        }
         if down && gone {
             self.open(MAIN);
         }
@@ -555,6 +561,18 @@ impl Chat {
             ChatLive::Conversation { conversation } => &conversation.id,
         };
         let here = self.current.with_untracked(|c| c == of);
+        if let ChatLive::Removed {
+            conversation_id,
+            ids,
+        } = &ev
+        {
+            self.asks.update(|a| {
+                a.retain(|e| {
+                    e.conversation_id != *conversation_id
+                        || (!ids.is_empty() && !ids.contains(&e.id))
+                })
+            });
+        }
         match &ev {
             ChatLive::Entry(e) => {
                 let (id, at) = (&e.conversation_id, &e.created_at);
@@ -597,7 +615,7 @@ impl Chat {
             }
             ChatLive::Delta { .. } => self.state.set(WrenState::Talking),
             ChatLive::Tool { tool, .. } if tool.state == "running" => {
-                self.state.set(WrenState::Searching)
+                self.state.set(WrenState::tool(&tool.name))
             }
             _ => {}
         }
@@ -626,6 +644,13 @@ impl Chat {
             }
             return;
         }
+        self.log.with_untracked(|log| {
+            self.asks.update(|a| {
+                for e in log.iter().filter(|e| e.card.is_some()) {
+                    note_ask(a, e.clone());
+                }
+            })
+        });
         self.forget(conversation);
         self.state.set(WrenState::Idle);
         self.connect();

@@ -309,3 +309,61 @@ fn garmin_daily_health() {
             .is_empty()
     );
 }
+
+#[test]
+fn garmin_strength_columns_import_once_and_ignore_unknown_names() {
+    let path = fixture_db("sets");
+    let table = serde_json::json!({
+        "sets_header":{"columns":[{"value":"set"},{"value":"activity_type_exercise"},{"value":"workout_set_reps"},{"value":"menuitem_weight"}]},
+        "set_1":{"columns":[{"value":1},{"value":"Barbell Squat"},{"value":"8"},{"unit":"unit_kg","value":70}]},
+        "set_2":{"columns":[{"value":2},{"value":"Unknown lift"},{"value":"12"},{"unit":"unit_kg","value":200}]},
+        "set_3":{"columns":[{"value":3},{"value":"Barbell Squat"},{"value":"6"},{"unit":"unit_lb","value":140}]},
+        "set_4":{"columns":[{"value":4}]}
+    });
+    Connection::open(&path)
+        .unwrap()
+        .execute(
+            "UPDATE BASE_ACTIVITY_SUMMARY SET SUMMARY_DATA=?1 WHERE ACTIVITY_KIND=2097152",
+            [table.to_string()],
+        )
+        .unwrap();
+    let g = gadgetbridge::read(&path, 0).unwrap();
+    let mut db = Db::open_in_memory().unwrap();
+    assert_eq!(g.activities.iter().map(|a| a.sets.len()).sum::<usize>(), 3);
+    let batch = db.gb_commit(&g, "demo", Source::Import).unwrap();
+    assert_eq!(db.gb_commit(&g, "demo", Source::Import).unwrap().added, 0);
+    let w = db
+        .workout_history(10)
+        .unwrap()
+        .into_iter()
+        .find(|w| w.activity_type.contains("Strength"))
+        .unwrap();
+    assert_eq!((w.sets_done, w.volume_kg), (2, 560.));
+    let detail = db.workout_detail(&w.id).unwrap();
+    assert_eq!(detail.exercises.len(), 1);
+    assert!(!detail.exercises[0].primary.is_empty());
+    assert_eq!(detail.exercises[0].sets[1].input.weight_kg, None);
+    db.undo_import(&batch.batch_id, Source::Ui).unwrap();
+    assert!(db.workout_history(10).unwrap().is_empty());
+}
+
+#[test]
+fn direct_watch_totals_and_cross_source_dedupe() {
+    let mut db = Db::open_in_memory().unwrap();
+    let mut data = read("direct", 0);
+    data.activities.truncate(1);
+    let date = data.activities[0].local_date;
+    data.daily_steps = vec![(date, 4500)];
+    data.health = vec![(date, "watch_last_hr".into(), 87.)];
+    db.gb_commit(&data, "bridge", Source::Import).unwrap();
+    data.activities[0].external_key = format!("fit:{}", data.activities[0].start_ms);
+    data.daily_steps = vec![(date, 4701)];
+    let result = db.gb_commit(&data, "direct", Source::Import).unwrap();
+    assert_eq!(
+        (result.added, result.duplicates, result.step_days),
+        (0, 1, 1)
+    );
+    let day = db.health_day(date).unwrap();
+    assert_eq!(day.steps, Some(4701));
+    assert!(day.metrics.contains(&("watch_last_hr".into(), 87.)));
+}

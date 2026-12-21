@@ -7,6 +7,7 @@ mod habits_ui;
 mod health_ui;
 mod hub_ui;
 mod ipc;
+mod muscles;
 mod nav;
 mod notes_ui;
 mod settings_ui;
@@ -106,7 +107,7 @@ fn Sidebar(open: RwSignal<bool>) -> impl IntoView {
     let status = move || match hub.0.get() {
         Some(h) if h.paired && h.last_error.is_none() => ("Online via hub".to_string(), true),
         Some(h) if h.paired => (
-            format!("Offline · last synced {}", hub_ui::last_synced(&h)),
+            format!("Sync delayed · last synced {}", hub_ui::last_synced(&h)),
             false,
         ),
         _ => ("Not connected".to_string(), false),
@@ -198,7 +199,7 @@ fn Developer() -> impl IntoView {
         <div class="list">
             <ListRow title="Style guide".into() subtitle="Tokens and components".into() chevron=true
                 on_click=Callback::new(move |_| nav.push(Screen::StyleGuide))/>
-            <ListRow title="Wren sprites".into() subtitle="Every state, with stand-ins".into() chevron=true
+            <ListRow title="Wren animations".into() subtitle="Preview every animation".into() chevron=true
                 on_click=Callback::new(move |_| nav.push(Screen::WrenSprites))/>
         </div>
         <p>{move || match count.get() {
@@ -273,7 +274,7 @@ fn App() -> impl IntoView {
         Screen::Today => chrono::Local::now().format("%A %-d %B").to_string(),
         Screen::Settings => "Settings".to_string(),
         Screen::Developer => "Developer".to_string(),
-        Screen::WrenSprites => "Wren sprites".to_string(),
+        Screen::WrenSprites => "Wren animations".to_string(),
         Screen::StyleGuide => "Style guide".to_string(),
         Screen::HabitEdit(None) => "New habit".to_string(),
         Screen::HabitEdit(Some(_)) => "Edit habit".to_string(),
@@ -287,7 +288,7 @@ fn App() -> impl IntoView {
         Screen::ProgramPaste => "Paste a program".to_string(),
         Screen::Exercises(None) => "Exercise library".to_string(),
         Screen::Exercises(Some(_)) => "Add exercise".to_string(),
-        Screen::GbImport => "Gadgetbridge import".to_string(),
+        Screen::GbImport => "Watch & imports".to_string(),
         Screen::Calendar => "Calendar".to_string(),
         Screen::Education => "Education".to_string(),
         Screen::EventEdit(..) => ctx.title.get().unwrap_or_default(),
@@ -340,7 +341,7 @@ fn App() -> impl IntoView {
                     let hub = hub_ui::use_hub();
                     Some(view! { <span class="mono faint topbar-meta">{move || hub.0.get()
                         .filter(|h| h.paired)
-                        .map(|h| if h.last_error.is_some() { "Offline".to_string() } else {
+                        .map(|h| if h.last_error.is_some() { "Sync delayed".to_string() } else {
                             h.last_ok_at.map_or("Synced".to_string(), |t| format!("Synced {}", calendar_ui::when_local(&t)))
                         })}</span> }.into_any())
                 }

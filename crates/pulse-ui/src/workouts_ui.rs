@@ -101,7 +101,7 @@ pub fn summary_line(s: &WorkoutSummary) -> String {
         p.push(fmt_duration(d));
     }
     if s.volume_kg > 0.0 {
-        p.push(format!("{} kg", thousands(s.volume_kg.round() as i64)));
+        p.push(format!("{} kg", display_load(s.volume_kg)));
     }
     if !s.prs.is_empty() {
         p.push(format!(
@@ -174,7 +174,7 @@ pub fn health_section(h: HealthDay, ctx: Ctx, nav: Nav) -> impl IntoView {
             {activities.into_iter().map(|a| {
                 let id = a.id.clone();
                 let manual = a.source == "manual";
-                let title = if manual { a.title.clone() } else { format!("{} · Gadgetbridge", a.title) };
+                let title = if manual { a.title.clone() } else { format!("{} · Watch", a.title) };
                 let status = if manual && a.ended_at.is_none() { "In progress" } else if manual { "Done" } else { "Imported" };
                 view! {
                     <button class="card activity" class:done=manual on:click=move |_| nav.push(Screen::Workout(id.clone()))>
@@ -336,6 +336,7 @@ fn MoveSheet(session: RwSignal<Option<ScheduledSession>>) -> impl IntoView {
 
 #[component]
 pub fn WorkoutsScreen() -> impl IntoView {
+    let chat = crate::chat::use_chat();
     let ctx = use_ctx();
     let nav = use_nav();
     let programs = LocalResource::new(move || {
@@ -348,12 +349,33 @@ pub fn WorkoutsScreen() -> impl IntoView {
     });
     view! {
         <div class="stack-lg">
+            {move || history.get().and_then(Result::ok).map(|h|{
+                let start=Local::now().date_naive()-chrono::Duration::days(6);
+                let sessions:Vec<_>=h.iter().filter(|w| w.local_date>=start && w.local_date<=Local::now().date_naive() && w.merged_into.is_none() && w.ended_at.is_some()).collect();
+                let sets:u32=sessions.iter().map(|w|w.sets_done).sum();
+                let load=display_load(sessions.iter().map(|w|w.volume_kg).sum());
+                view!{
+                    <section class="card training"><h2>"Last 7 days"</h2>
+                    <div class="hm-stats">
+                      <div class="figure"><b>{sessions.len()}</b><span>{if sessions.len()==1 {"Session"}else{"Sessions"}}</span></div>
+                      <div class="figure"><b>{sets}</b><span>"Sets"</span></div>
+                      <div class="figure"><b>{load}</b><span>"kg lifted"</span></div>
+                    </div></section>
+                }
+            })}
             <div class="list">
+                {move ||chat.paired().then(||view!{
+                    <ListRow title="Plan with Wren".into() subtitle="Set goals, training days and equipment".into() icon=icondata::LuSparkles chevron=true
+                        on_click=Callback::new(move |_|{
+                            chat.send("Help me build a workout programme. Ask about my goals, constraints, equipment and schedule first. Check my workout history and use exercises from my library. Give me a plan I can preview in Pulse, formatted like Day A – Upper followed by numbered exercises such as 1. Bench press 3x5. Do not schedule anything without asking.".into(),||());
+                            nav.tab(Screen::Chat);
+                        })/>
+                })}
                 <ListRow title="Paste a program".into() subtitle="From a coach, an app or an AI chat".into() icon=icondata::LuClipboardPaste chevron=true
                     on_click=Callback::new(move |_| nav.push(Screen::ProgramPaste))/>
                 <ListRow title="Exercise library".into() subtitle="Search, filter, add your own".into() icon=icondata::LuBookOpen chevron=true
                     on_click=Callback::new(move |_| nav.push(Screen::Exercises(None)))/>
-                <ListRow title="Import from Gadgetbridge".into() subtitle="Activities and steps from your watch".into() icon=icondata::LuWatch chevron=true
+                <ListRow title="Garmin tactix 7".into() subtitle="Direct sync · steps · heart rate".into() icon=icondata::LuWatch chevron=true
                     on_click=Callback::new(move |_| nav.push(Screen::GbImport))/>
             </div>
             <section class="section">
@@ -766,6 +788,7 @@ fn workout_body(
 ) -> impl IntoView {
     let ctx = use_ctx();
     let nav = use_nav();
+    let report = crate::muscles::report(&d.exercises);
     let s = d.summary.clone();
     let wid = s.id.clone();
     let feel = d.feel.clone();
@@ -814,6 +837,10 @@ fn workout_body(
                     {max_hr.map(|m| view! { <p class="t-sm muted">{format!("Max heart rate {m} bpm")}</p> })}
                 </Card>
             })}
+            {(imported && report.is_none() && s.activity_type.contains("Strength")).then(||view!{
+                <p class="muted t-sm">"No recognised exercises in this export. Muscle estimates need named sets."</p>
+            })}
+            {finished.then_some(report)}
             {d.merged.into_iter().map(|m| {
                 let aid = m.id.clone();
                 view! {
@@ -837,7 +864,17 @@ fn workout_body(
                     {(!finished).then(|| view! { <p class="t-sm muted">"Do the session, then tap Finish to log how long it took and how it felt."</p> })}
                 </Card>
             })}
-            {d.exercises.into_iter().map(|e| exercise_block(e, wid.clone(), tick, rest_end)).collect_view()}
+            {d.exercises.into_iter().map(|e| if imported {
+                view! {<section class="card"><h3>{e.name}</h3>
+                    {e.sets.iter().map(|s|{
+                        let mut parts=Vec::new();
+                        if let Some(v)=s.input.weight_kg {parts.push(format!("{v} kg"));}
+                        if let Some(v)=s.input.reps {parts.push(format!("{v} reps"));}
+                        if let Some(v)=s.input.duration_s {parts.push(format!("{v} s"));}
+                        view!{<p class="mono">{parts.join(" · ")}</p>}
+                    }).collect_view()}
+                </section>}.into_any()
+            } else {exercise_block(e, wid.clone(), tick, rest_end).into_any()}).collect_view()}
             {(!imported && !cardio).then(|| view! {
                 <Button variant=Variant::Secondary icon=icondata::LuPlus on_click=Callback::new(move |_| nav.push(Screen::Exercises(Some(wid_add.clone()))))>"Add exercise"</Button>
             })}
@@ -860,7 +897,9 @@ fn exercise_block(
     let ctx = use_ctx();
     let (eid, w1, w2, w3) = (e.exercise_id.clone(), wid.clone(), wid.clone(), wid);
     let (e1, e2, e3) = (eid.clone(), eid.clone(), eid);
-    let refresh = move || tick.update(|n| *n += 1);
+    let refresh = move || {
+        tick.try_update(|n| *n += 1);
+    };
     let add = move |warmup: bool, w: String, ex: String| {
         spawn_local(async move {
             match ipc::call::<_, String>(
@@ -891,9 +930,18 @@ fn exercise_block(
     view! {
         <section class="card exercise">
             <div class="activity-head">
-                <h3 class="card-title">{e.name}</h3>
+                <h3 class="card-title">{e.name.clone()}</h3>
                 <IconButton icon=icondata::LuTrash2 label="Remove exercise" on_click=Callback::new(remove)/>
             </div>
+            <details class="movement">
+                <summary>"Show movement"</summary>
+                <Demo id=e.exercise_id.clone() name=e.name.clone()/>
+                <button class="form-link" on:click={
+                    let id=e.exercise_id.clone();
+                    let nav=use_nav();
+                    move |_|nav.push(Screen::Exercise(id.clone()))
+                }>"Technique and instructions →"</button>
+            </details>
             {(!e.target.is_empty()).then(|| view! { <p class="t-sm muted">{format!("Plan: {}", e.target)}</p> })}
             {e.last_time.map(|l| view! { <p class="t-sm last-time">{l}</p> })}
             <div class="sets">
@@ -939,10 +987,10 @@ fn set_row(
             match ipc::call::<_, ()>("set_update", &json!({ "id": id, "input": i })).await {
                 Ok(()) => {
                     if mark_done == Some(true) {
-                        rest_end.set(Some(js_sys::Date::now() + DEFAULT_REST_S * 1000.0));
+                        rest_end.try_set(Some(js_sys::Date::now() + DEFAULT_REST_S * 1000.0));
                     }
                     if mark_done.is_some() {
-                        tick.update(|n| *n += 1);
+                        tick.try_update(|n| *n += 1);
                     }
                 }
                 Err(e) => ctx.error(e),
@@ -959,7 +1007,9 @@ fn set_row(
         let id = sid.clone();
         spawn_local(async move {
             match ipc::call::<_, ()>("set_delete", &json!({ "id": id })).await {
-                Ok(()) => tick.update(|n| *n += 1),
+                Ok(()) => {
+                    tick.try_update(|n| *n += 1);
+                }
                 Err(e) => ctx.error(e),
             }
         })
@@ -968,7 +1018,7 @@ fn set_row(
     view! {
         <div class="set" class:done=done class:warmup=s.input.is_warmup>
             <span class="set-n" aria-label=if s.input.is_warmup { "Warm-up set" } else { "Set" }>{label}</span>
-            <div class="stepper">
+            <div class="stepper weight-step">
                 <button type="button" class="step" aria-label="Less weight" on:click=move |_| step(weight, -2.5)>"−"</button>
                 <input class="num" type="text" inputmode="decimal" aria-label="Weight in kg" placeholder="kg"
                     prop:value=move || weight.get() on:input=move |e| weight.set(event_target_value(&e)) on:change=move |_| save(None)/>
@@ -987,7 +1037,7 @@ fn set_row(
                 }.into_any()
             }}
             <button type="button" class="check" class:on=done aria-pressed=done.to_string() aria-label="Set done"
-                on:click=move |_| save(Some(!done))>"✓"</button>
+                on:click=move |_| save(Some(!done))><span aria-hidden="true">{if done {"✓"} else {""}}</span></button>
             <IconButton icon=icondata::LuX label="Delete set" on_click=Callback::new(del)/>
         </div>
     }
@@ -1257,6 +1307,13 @@ pub fn ExerciseScreen(id: String) -> impl IntoView {
 /// Start/end images cross-fading (CSS keyframes), or a clean placeholder without media.
 #[component]
 fn Demo(id: String, name: String) -> impl IntoView {
+    let movement = match name.to_lowercase().as_str() {
+        "barbell squat" | "barbell back squat" | "back squat" => Some("squat"),
+        "romanian deadlift" | "barbell romanian deadlift" => Some("hinge"),
+        "barbell bench press" | "bench press" => Some("bench"),
+        "barbell curl" | "dumbbell bicep curl" | "dumbbell curl" => Some("curl"),
+        _ => None,
+    };
     let media = LocalResource::new(move || {
         let id = id.clone();
         async move {
@@ -1267,8 +1324,11 @@ fn Demo(id: String, name: String) -> impl IntoView {
     });
     view! {
         {move || {
-            let imgs = media.get().unwrap_or_default();
             let alt = format!("{name} demonstration");
+            if let Some(m)=movement {
+                return view!{<div class="motion-demo"><img src=format!("movements/{m}.svg") alt=alt/></div>}.into_any();
+            }
+            let imgs = media.get().unwrap_or_default();
             match imgs.len() {
                 0 => view! {
                     <div class="demo placeholder" role="img" aria-label="No demonstration downloaded">
@@ -1303,10 +1363,30 @@ fn gb_offset() -> i32 {
 }
 
 /// Checks the linked Gadgetbridge export on start and then every minute; Rust reads it at most
-/// every 15 min and only when the file changed (D48).
+/// every minute and only when the file changed (D48).
 pub fn gb_auto_install(ctx: Ctx) {
     let run = move || {
         spawn_local(async move {
+            match ipc::call::<_, Option<GbResult>>(
+                "watch_sync",
+                &json!({"utc_offset_s":gb_offset()}),
+            )
+            .await
+            {
+                Ok(Some(report)) if report.added + report.step_days + report.health_days > 0 => {
+                    ctx.refresh.try_update(|n| *n += 1);
+                    if report.added > 0 {
+                        ctx.toast.try_set(Some(Toast {
+                            msg: format!("Watch workouts added · {}", report.added),
+                            undo: None,
+                        }));
+                    }
+                }
+                Err(e) if e.contains("watch file") => {
+                    ctx.toast.try_set(Some(Toast { msg: e, undo: None }));
+                }
+                _ => (),
+            }
             let r = ipc::call::<_, Option<GbResult>>(
                 "gb_auto",
                 &json!({ "utc_offset_s": gb_offset(), "force": false }),
@@ -1335,10 +1415,10 @@ fn GbAutoCard() -> impl IntoView {
         async move { ipc::call0::<GbLinkStatus>("gb_link_status").await }
     });
     let link = move |_| {
-        busy.set(true);
+        busy.try_set(true);
         spawn_local(async move {
             let r = ipc::call0::<GbLinkStatus>("gb_link").await;
-            busy.set(false);
+            busy.try_set(false);
             match r {
                 Ok(s) if s.linked => {
                     toast(ctx, "Folder linked. Importing…".to_string());
@@ -1350,7 +1430,7 @@ fn GbAutoCard() -> impl IntoView {
         })
     };
     let refresh = move |_| {
-        busy.set(true);
+        busy.try_set(true);
         spawn_local(async move {
             // Ask Gadgetbridge for a fresh export, give it a moment, then read whatever is there.
             let _ = ipc::call0::<()>("gb_request_export").await;
@@ -1371,8 +1451,8 @@ fn GbAutoCard() -> impl IntoView {
                 Some(Ok(s)) if s.linked => view! {
                     <p class="t-sm">{format!("Linked: {}", s.folder.clone().unwrap_or_default())}</p>
                     <p class="t-sm muted">{match s.last_import.as_deref() {
-                        Some(t) if !t.is_empty() => format!("Last new data: {} UTC. Checked every 15 min while Pulse is open.", t.get(..16).unwrap_or(t).replace('T', " ")),
-                        _ => "Nothing imported yet. Checked every 15 min while Pulse is open.".to_string(),
+                        Some(t) if !t.is_empty() => format!("Last new data: {} UTC. Pulse checks every minute while open. New readings depend on the watch export.", t.get(..16).unwrap_or(t).replace('T', " ")),
+                        _ => "Nothing imported yet. Pulse checks every minute while open. New readings depend on the watch export.".to_string(),
                     }}</p>
                     <div class="row-wrap">
                         <Button busy=busy.into() on_click=Callback::new(refresh)>"Import now"</Button>
@@ -1389,14 +1469,14 @@ fn GbAutoCard() -> impl IntoView {
 }
 
 fn now(ctx: Ctx, busy: RwSignal<bool>) {
-    busy.set(true);
+    busy.try_set(true);
     spawn_local(async move {
         let r = ipc::call::<_, Option<GbResult>>(
             "gb_auto",
             &json!({ "utc_offset_s": gb_offset(), "force": true }),
         )
         .await;
-        busy.set(false);
+        busy.try_set(false);
         match r {
             Ok(Some(r)) => toast(
                 ctx,
@@ -1422,25 +1502,27 @@ pub fn GbImportScreen() -> impl IntoView {
         async move { ipc::call0::<Vec<ImportBatch>>("gb_batches").await }
     });
     let pick = move |_| {
-        busy.set(true);
+        busy.try_set(true);
         // Offset east of UTC from the webview clock (`local_minus_utc`, not getTimezoneOffset).
         let offset = Local::now().offset().local_minus_utc();
         spawn_local(async move {
             let r =
                 ipc::call::<_, Option<GbPreview>>("gb_pick", &json!({ "utc_offset_s": offset }))
                     .await;
-            busy.set(false);
+            busy.try_set(false);
             match r {
-                Ok(p) => preview.set(p),
+                Ok(p) => {
+                    preview.try_set(p);
+                }
                 Err(e) => ctx.error(e),
             }
         })
     };
     let commit = move |_| {
-        busy.set(true);
+        busy.try_set(true);
         spawn_local(async move {
             let r = ipc::call0::<GbResult>("gb_commit").await;
-            busy.set(false);
+            busy.try_set(false);
             match r {
                 Ok(r) => {
                     preview.set(None);
@@ -1465,16 +1547,17 @@ pub fn GbImportScreen() -> impl IntoView {
     };
     view! {
         <div class="stack-lg">
+            <WatchHeart/>
             <GbAutoCard/>
-            <p class="t-sm muted">"Or once: in Gadgetbridge, use Data management → Export database, then pick the file here (the database or the export zip). It's read on this phone only."</p>
+            <p class="t-sm muted">"Choose a Garmin activity .fit file or a Gadgetbridge database or export zip. Files stay on this phone."</p>
             {move || preview.get().is_none().then(|| view! {
-                <Button icon=icondata::LuFileUp busy=busy.into() on_click=Callback::new(pick)>"Choose Gadgetbridge file"</Button>
+                <Button icon=icondata::LuFileUp busy=busy.into() on_click=Callback::new(pick)>"Choose FIT or Gadgetbridge file"</Button>
             })}
             {move || preview.get().map(|p| view! {
                 <Card title="Preview">
                     <p class="t-sm">{format!("{} · {} device{}", p.file_name, p.devices, if p.devices == 1 { "" } else { "s" })}</p>
                     <p class="t-md">{format!("{} new activities · {} already imported · steps for {} days", p.new, p.duplicates, p.step_days)}</p>
-                    <p class="t-sm muted">{format!("Read from: BASE_ACTIVITY_SUMMARY, {}", p.sample_tables.join(", "))}</p>
+                    <p class="t-sm muted">{format!("Read from {}", p.sample_tables.join(", "))}</p>
                     {(!p.other_tables.is_empty()).then(|| view! {
                         <p class="t-sm muted">{format!("Not imported ({} tables Pulse doesn't use yet): {}", p.other_tables.len(), p.other_tables.join(", "))}</p>
                     })}
@@ -1586,4 +1669,86 @@ pub fn MediaPackCard() -> impl IntoView {
             }}
         </Card>
     }
+}
+
+#[component]
+fn WatchHeart() -> impl IntoView {
+    let status = RwSignal::new(serde_json::Value::Null);
+    let waiting = RwSignal::new(false);
+    let request = move |action: &'static str| {
+        if waiting.get_untracked() {
+            return;
+        }
+        waiting.set(true);
+        spawn_local(async move {
+            let result =
+                ipc::call::<_, serde_json::Value>("watch_heart", &json!({"action":action})).await;
+            status.try_set(result.unwrap_or_else(|_| json!({"state":"unsupported"})));
+            waiting.try_set(false);
+        })
+    };
+    request("status");
+    let active = move || {
+        status.with(|v| {
+            matches!(
+                v["state"].as_str(),
+                Some("scanning" | "connecting" | "live" | "confirm" | "contact")
+            )
+        })
+    };
+    if let Ok(handle) = set_interval_with_handle(
+        move || {
+            if status.try_with_untracked(|v| {
+                matches!(
+                    v["state"].as_str(),
+                    Some("scanning" | "connecting" | "live" | "confirm" | "contact")
+                )
+            }) == Some(true)
+            {
+                request("status")
+            }
+        },
+        std::time::Duration::from_secs(2),
+    ) {
+        on_cleanup(move || handle.clear())
+    }
+    view! {
+        <Card title="tactix 7 · Direct sync (beta)">
+            <p class="t-sm muted">"Keep Pulse open. Choose your paired watch or use Pair Phone on the watch. Pulse listens for steps and heart rate and checks the last 24 hours of workouts every minute."</p>
+
+            <p class="heart-reading" role="status">{move ||status.with(|v|match v["state"].as_str(){
+                Some("live")=>{
+                    let mut line=vec![];
+                    if let Some(hr)=v["bpm"].as_u64(){line.push(format!("{hr} bpm"))}
+                    if let Some(n)=v["steps"].as_i64(){line.push(format!("{} steps",thousands(n)))}
+                    if line.is_empty(){"Connected".into()}else{line.join(" · ")}
+                },
+                Some("scanning")=>"Looking for your watch…".into(),
+                Some("confirm")=>"Confirm your watch".into(),
+                Some("connecting")=>"Connecting…".into(),
+                Some("contact")=>"Check watch fit".into(),
+                Some("permission")=>"Allow nearby devices, then try again.".into(),
+                Some("bluetooth")=>"Turn on Bluetooth to connect.".into(),
+                Some("unsupported")=>"Requires Android 12 or later.".into(),
+                Some("timeout"|"failed"|"disconnected")=>"No signal. Check the watch and retry.".into(),
+                _=>"Not connected".into(),
+            })}</p>
+            <p class="t-sm muted">{move ||status.with(|v|v["transfer"].as_str().unwrap_or("").to_string())}</p>
+            <Button on_click=Callback::new(move |_|request(if untrack(active) {"stop"}else{"direct"}))>{move||if active(){"Disconnect"}else{"Connect watch"}}</Button>
+            {move||(!active()).then(||view!{
+                <p class="t-sm muted">"For heart rate only, start Broadcast Heart Rate on the watch."</p>
+                <Button variant=Variant::Secondary on_click=Callback::new(move |_|request("start"))>"Use heart-rate broadcast"</Button>
+            })}
+        </Card>
+    }
+}
+
+fn display_load(kg: f64) -> String {
+    thousands(kg.round() as i64)
+}
+
+#[test]
+fn weekly_and_session_loads_round_halves_up() {
+    assert_eq!(display_load(3172.5), "3,173");
+    assert_eq!(display_load(-0.0), "0");
 }

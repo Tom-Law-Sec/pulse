@@ -204,6 +204,22 @@ async fn push_settings(app: &AppHandle, tz: String, prefs: Vec<(String, String)>
         return;
     };
     v.push(("tz".into(), tz));
+    #[cfg(target_os = "android")]
+    if let Ok(sample) = crate::workouts_cmd::watch_heart(app.clone(), "status".into()).await {
+        if let Some(state) = sample["state"].as_str() {
+            v.push(("watch.state".into(), state.to_string()));
+        }
+        if let Some(steps) = sample["steps"].as_u64().filter(|v| *v <= 300_000) {
+            v.push(("watch.steps".into(), steps.to_string()));
+        }
+        if let Some(sync) = sample["transfer"].as_str() {
+            v.push(("watch.transfer".into(), sync.to_string()));
+        }
+        if let Some(bpm) = sample["bpm"].as_u64().filter(|v| (1..=300).contains(v)) {
+            v.push(("watch.bpm".into(), bpm.to_string()));
+            v.push(("watch.observed_at".into(), chrono::Utc::now().to_rfc3339()));
+        }
+    }
     v.extend(
         prefs
             .into_iter()

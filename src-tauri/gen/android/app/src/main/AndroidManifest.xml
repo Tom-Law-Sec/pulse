@@ -10,6 +10,9 @@
     <!-- Talking to Wren: asked for at first use; records only while the user talks to Wren. -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <uses-feature android:name="android.hardware.microphone" android:required="false" />
+    <uses-feature android:name="android.hardware.bluetooth_le" android:required="false" />
+    <uses-permission android:name="android.permission.BLUETOOTH_SCAN" android:usesPermissionFlags="neverForLocation" />
+    <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
     <!-- D48: lets Pulse ask Gadgetbridge for a fresh export (explicit package only). -->
     <queries>
         <package android:name="nodomain.freeyourgadget.gadgetbridge" />

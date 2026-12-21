@@ -141,6 +141,8 @@ pub fn SettingsScreen() -> impl IntoView {
             <div class="list">
                 {move || view! { <ListRow title="Currency".into() trailing=currency() chevron=true
                     on_click=Callback::new(move |_| currency_open.set(true))/> }}
+                <ListRow title="Wren animations".into() subtitle="Preview the robin’s activity states".into() chevron=true
+                    on_click=Callback::new(move |_| nav.push(Screen::WrenSprites))/>
                 <ListRow title="Weight unit".into() trailing="kg".into()
                     subtitle="Pounds aren't available yet".into()/>
                 <ListRow title="Week starts on".into() trailing="Monday".into()

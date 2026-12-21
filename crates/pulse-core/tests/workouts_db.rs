@@ -185,6 +185,9 @@ fn paste_schedule_log_finish() {
     let det = db.workout_detail(&w).unwrap();
     assert_eq!(det.exercises.len(), 2);
     let bench = &det.exercises[0];
+    let exercise = db.exercise(&bench.exercise_id).unwrap();
+    assert_eq!(bench.primary, exercise.primary);
+    assert_eq!(bench.secondary, exercise.secondary);
     assert_eq!(bench.sets.len(), 3);
     assert_eq!(
         (bench.sets[0].input.weight_kg, bench.sets[0].input.reps),

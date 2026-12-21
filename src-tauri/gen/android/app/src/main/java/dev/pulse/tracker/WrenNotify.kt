@@ -1,5 +1,6 @@
 package dev.pulse.tracker
 
+import android.annotation.SuppressLint
 import android.Manifest
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -128,7 +129,7 @@ object WrenNotify {
       .setLongLived(true)
       .setPerson(wren(ctx))
       .setIcon(IconCompat.createWithResource(ctx, R.drawable.wren_avatar))
-      .setIntent(open)
+      .setIntent(open.putExtra(EXTRA_OPEN, "chat"))
       .build())
   }
 
@@ -156,16 +157,15 @@ object WrenNotify {
     // An approval opens the chat at its card; a distinct request code keeps each extra.
     val approval = m.kind == "approval"
     val open = ctx.packageManager.getLaunchIntentForPackage(ctx.packageName)?.let {
-      if (approval) {
-        PendingIntent.getActivity(ctx, m.id.toInt(), it.putExtra(EXTRA_OPEN, "chat"),
-          PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
-      } else {
-        PendingIntent.getActivity(ctx, 0, it, PendingIntent.FLAG_IMMUTABLE)
-      }
+      val destination = m.conversationId ?: "main"
+      it.setData(android.net.Uri.Builder().scheme("pulse-wren").authority("message").appendPath(m.id.toString()).build())
+      PendingIntent.getActivity(ctx, m.id.toInt(), it.putExtra(EXTRA_OPEN, "chat:$destination"),
+        PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
     }
     val input = RemoteInput.Builder(KEY_REPLY).setLabel("Reply to Wren").build()
     val b = NotificationCompat.Builder(ctx, channelFor(m, if (m.kind == "reminder" || approval) CH_REMINDERS else CH_CHECKINS))
       .setSmallIcon(R.drawable.ic_wren)
+      .setGroup(GROUP)
       .setStyle(style)
       .setShortcutId(SHORTCUT)
       .setCategory(if (m.kind == "reminder") NotificationCompat.CATEGORY_REMINDER else NotificationCompat.CATEGORY_MESSAGE)
@@ -182,7 +182,32 @@ object WrenNotify {
           .addRemoteInput(input).setAllowGeneratedReplies(false).build())
     }
     NotificationManagerCompat.from(ctx).notify(m.id.toInt(), b.build())
+    refreshGroup(ctx)
   }
 
-  fun cancel(ctx: Context, id: Long) = NotificationManagerCompat.from(ctx).cancel(id.toInt())
+  const val GROUP = "wren.inbox"
+  private const val SUMMARY = -59
+
+  @SuppressLint("MissingPermission")
+  fun refreshGroup(ctx: Context) {
+    val nm = ctx.getSystemService(NotificationManager::class.java)
+    val children = nm.activeNotifications.filter { it.notification.group == GROUP && it.id != SUMMARY }
+    if (children.size < 2) {
+      nm.cancel(SUMMARY)
+      return
+    }
+    val start = ctx.packageManager.getLaunchIntentForPackage(ctx.packageName) ?: return
+    val tap = PendingIntent.getActivity(ctx, SUMMARY, start.putExtra(EXTRA_OPEN, "chat"),
+        PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+    nm.notify(SUMMARY, NotificationCompat.Builder(ctx, CH_CHECKINS)
+      .setSmallIcon(R.drawable.ic_wren).setContentTitle("Wren")
+      .setContentText("Open conversations").setGroup(GROUP).setGroupSummary(true)
+      .setGroupAlertBehavior(NotificationCompat.GROUP_ALERT_CHILDREN)
+      .setContentIntent(tap).setAutoCancel(true).setOnlyAlertOnce(true).build())
+  }
+
+  fun cancel(ctx: Context, id: Long) {
+    NotificationManagerCompat.from(ctx).cancel(id.toInt())
+    refreshGroup(ctx)
+  }
 }

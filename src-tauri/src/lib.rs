@@ -3,6 +3,7 @@ mod chat_cmd;
 mod data_cmd;
 mod files_cmd;
 mod finance_cmd;
+mod garmin;
 mod habits_cmd;
 mod hub_cmd;
 mod notes_cmd;
@@ -338,6 +339,8 @@ pub fn run() {
             workouts_cmd::gb_commit,
             workouts_cmd::gb_cancel,
             workouts_cmd::gb_batches,
+            workouts_cmd::watch_heart,
+            workouts_cmd::watch_sync,
             workouts_cmd::gb_link,
             workouts_cmd::gb_link_status,
             workouts_cmd::gb_unlink,

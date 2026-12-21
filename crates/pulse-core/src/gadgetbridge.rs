@@ -103,10 +103,70 @@ pub fn looks_like_sqlite(bytes: &[u8]) -> bool {
     bytes.starts_with(SQLITE_MAGIC)
 }
 
+/// GarminWorkoutParser exports only nonempty columns. Never infer an exercise from HR.
+/// A missing or unfamiliar table still leaves the rest of the activity usable.
+fn garmin_sets(summary: &serde_json::Value) -> Vec<(String, pulse_types::SetInput)> {
+    let Some(header) = summary["sets_header"]["columns"].as_array() else {
+        return vec![];
+    };
+    let col = |key: &str| header.iter().position(|v| v["value"] == key);
+    let Some(name) = col("activity_type_exercise") else {
+        return vec![];
+    };
+    let reps = col("workout_set_reps");
+    let weight = col("menuitem_weight");
+    let time = col("activity_detail_duration_label");
+    let mut out = vec![];
+    for i in 1..=512 {
+        let Some(row) = summary.get(format!("set_{i}")) else {
+            break;
+        };
+        let Some(c) = row["columns"]
+            .as_array()
+            .filter(|v| v.len() == header.len())
+        else {
+            continue;
+        };
+        let Some(ex) = c[name]["value"]
+            .as_str()
+            .map(str::trim)
+            .filter(|n| !n.is_empty() && n.len() <= 160)
+        else {
+            continue;
+        };
+        let number = |index: Option<usize>| {
+            let v = &c[index?]["value"];
+            v.as_f64()
+                .or_else(|| v.as_str()?.parse::<f64>().ok())
+                .filter(|v| v.is_finite() && *v >= 0.)
+        };
+        let reps = number(reps)
+            .filter(|r| r.fract() == 0. && *r <= 1000.)
+            .map(|r| r as u32);
+        let duration_s = number(time).filter(|t| *t <= 86400.).map(|t| t as u32);
+        let weight_kg = weight
+            .filter(|&j| c[j]["unit"] == "unit_kg")
+            .and_then(|_| number(weight));
+        let input = pulse_types::SetInput {
+            reps,
+            duration_s,
+            weight_kg,
+            done: true,
+            ..Default::default()
+        };
+        if crate::workouts::validate_set(&input).is_ok() && (reps.is_some() || duration_s.is_some())
+        {
+            out.push((ex.to_string(), input));
+        }
+    }
+    out
+}
+
 /// One activity read from the file, before dedupe.
 #[derive(Debug, Clone, PartialEq)]
 pub struct GbRaw {
     pub external_key: String,
+    pub sets: Vec<(String, pulse_types::SetInput)>,
     pub start_ms: i64,
     pub end_ms: i64,
     pub local_date: NaiveDate,
@@ -331,6 +391,7 @@ pub fn read(path: &Path, utc_offset_s: i32) -> Result<GbData, Error> {
                 let steps =
                     steps.or_else(|| summary_num(&json, &["steps"]).map(|v| v.round() as i64));
                 data.activities.push(GbRaw {
+                    sets: garmin_sets(&json),
                     external_key: format!("gb:{dev_key}:{start_ms}"),
                     start_ms,
                     end_ms,
@@ -570,7 +631,16 @@ impl Db {
             .prepare("SELECT 1 FROM workouts WHERE external_key = ?1 AND deleted_at IS NULL")?;
         let mut v = Vec::new();
         for k in keys {
-            if st.exists([k])? {
+            // FIT and a later bridge export of the same watch session use different keys.
+            let same_session = k.rsplit_once(':').and_then(|(_, t)| t.parse::<i64>().ok());
+            let mut matched = st.exists([k])?;
+            if !matched && let Some(ms) = same_session {
+                matched=self.conn.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM workouts WHERE source='gadgetbridge' AND started_at=?1
+                     AND (?2 OR external_key LIKE 'fit:%') AND (deleted_at IS NULL OR external_key LIKE 'fit:%'))",
+                    params![iso(ms),k.starts_with("fit:")], |row|row.get(0))?;
+            }
+            if matched {
                 v.push(k.to_string());
             }
         }
@@ -625,13 +695,43 @@ impl Db {
             .map(|a| a.external_key.as_str())
             .collect();
         let dup = self.existing_keys(&keys)?;
+        let mut library = BTreeMap::new();
+        let mut exact = BTreeMap::new();
+        if data
+            .activities
+            .iter()
+            .any(|a| !a.sets.is_empty() && !dup.contains(&a.external_key))
+        {
+            let mut query = self
+                .conn
+                .prepare("SELECT id,name,aliases_json FROM exercises WHERE deleted_at IS NULL")?;
+            let mut rows = query.query([])?;
+            while let Some(row) = rows.next()? {
+                let id: String = row.get(0)?;
+                let aliases: Vec<String> =
+                    serde_json::from_str(&row.get::<_, String>(2)?).unwrap_or_default();
+                for name in std::iter::once(row.get::<_, String>(1)?).chain(aliases) {
+                    let literal = exact
+                        .entry(name.trim().to_lowercase())
+                        .or_insert(Some(id.clone()));
+                    if literal.as_ref() != Some(&id) {
+                        *literal = None
+                    }
+                    let key = crate::exercises::words(&name);
+                    let entry = library.entry(key).or_insert(Some(id.clone()));
+                    if entry.as_ref() != Some(&id) {
+                        *entry = None
+                    }
+                }
+            }
+        }
         let now = now_utc();
         let tx = self.conn.transaction()?;
         let batch = new_id();
         tx.execute(
             "INSERT INTO import_batches (id, kind, source_filename, profile, stats_json, created_at, updated_at)
-             VALUES (?1, 'gadgetbridge', ?2, 'Gadgetbridge', '{}', ?3, ?3)",
-            params![batch, file_name.chars().take(200).collect::<String>(), now],
+             VALUES (?1, 'gadgetbridge', ?2, ?4, '{}', ?3, ?3)",
+            params![batch, file_name.chars().take(200).collect::<String>(), now, if data.sample_tables.iter().any(|t|t=="Garmin FIT") {"Garmin FIT"} else {"Gadgetbridge"}],
         )?;
         log_change(&tx, "import_batches", &batch, Op::Insert, source)?;
         let mut added = 0;
@@ -651,6 +751,24 @@ impl Db {
                 ],
             )?;
             log_change(&tx, "workouts", &id, Op::Insert, source)?;
+            let mut order = 0;
+            let mut index = 0;
+            let mut previous = None;
+            for (name, input) in &a.sets {
+                let Some(Some(ex)) = exact
+                    .get(&name.to_lowercase())
+                    .or_else(|| library.get(&crate::exercises::words(name)))
+                else {
+                    continue;
+                };
+                if previous != Some(ex) {
+                    previous = Some(ex);
+                    order += 1;
+                    index = 0;
+                }
+                index += 1;
+                crate::workouts::insert_set(&tx, &id, ex, order, index, "", input, source)?;
+            }
             added += 1;
         }
         let mut step_days = 0;

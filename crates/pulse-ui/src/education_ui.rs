@@ -39,27 +39,40 @@ pub fn EducationScreen() -> impl IntoView {
     let ctx = use_ctx();
     let nav = use_nav();
     let url = RwSignal::new(None::<String>);
-    let editing = RwSignal::new(false);
+    let editing = RwSignal::new(true);
     let draft = RwSignal::new(String::new());
     let err = RwSignal::new(None::<String>);
     spawn_local(async move {
         if let Ok(u) = ipc::call0::<Option<String>>("education_get").await {
-            editing.set(u.is_none());
-            url.set(u);
+            let saved = u.is_some();
+            editing.try_set(!saved);
+            if url.try_set(u).is_none()
+                && saved
+                && let Err(e) = ipc::call0::<()>("education_open").await
+            {
+                err.try_set(Some(e));
+            }
         }
     });
     let save = move |_| {
+        let address = draft.get_untracked();
         spawn_local(async move {
-            let r =
-                ipc::call::<_, String>("education_set", &json!({ "url": draft.get_untracked() }))
-                    .await;
+            let r = ipc::call::<_, String>("education_set", &json!({ "url": address })).await;
             match r {
                 Ok(u) => {
-                    err.set(None);
-                    editing.set(u.is_empty());
-                    url.set((!u.is_empty()).then_some(u));
+                    err.try_set(None);
+                    editing.try_set(u.is_empty());
+                    let saved = !u.is_empty();
+                    if url.try_set(saved.then_some(u)).is_none()
+                        && saved
+                        && let Err(e) = ipc::call0::<()>("education_open").await
+                    {
+                        err.try_set(Some(e));
+                    }
                 }
-                Err(e) => err.set(Some(e)),
+                Err(e) => {
+                    err.try_set(Some(e));
+                }
             }
         })
     };
@@ -77,12 +90,18 @@ pub fn EducationScreen() -> impl IntoView {
     view! {
         <div class="stack-lg">
             <Card title="Vela Notebook">
-                <p class="t-sm muted">"Your notebooks, sources, study guides, quizzes and flashcards. Opens inside Pulse over NetBird. Sign in to Vela the first time."</p>
+                {move ||err.get().filter(|_|!editing.get()).map(|e|view!{<p role="alert">{e}</p>})}
                 {move || if editing.get() {
                     view! {
+                        <div class="study-guide">
+                            <h3>"Connect your notebook"</h3>
+                            <p>"1. Set up a self-hosted notebook such as Open Notebook on your server, or ask your administrator for access."</p>
+                            <p>"2. Open it in your phone browser over HTTPS. If the server is private, connect to its VPN first."</p>
+                            <p>"3. Paste the working notebook address below, without login details. Sign in on the notebook page."</p>
+                        </div>
                         <TextField label="Notebook address" value=draft placeholder="https://…/notebook/" input_type="url" inputmode="url" error=Signal::derive(move || err.get())/>
                         <div class="row-wrap">
-                            <Button on_click=Callback::new(save)>"Save"</Button>
+                            <Button on_click=Callback::new(save)>"Save and open"</Button>
                             {url.get().is_some().then(|| view! { <Button variant=Variant::Ghost on_click=Callback::new(move |_| editing.set(false))>"Cancel"</Button> })}
                         </div>
                     }.into_any()
@@ -90,7 +109,7 @@ pub fn EducationScreen() -> impl IntoView {
                     view! {
                         <p class="t-sm mono">{url.get().unwrap_or_default()}</p>
                         <div class="row-wrap">
-                            <Button icon=icondata::LuBookOpen on_click=Callback::new(open)>"Open Vela Notebook"</Button>
+                            <Button icon=icondata::LuBookOpen on_click=Callback::new(open)>"Return to notebook"</Button>
                             <Button variant=Variant::Ghost on_click=Callback::new(change)>"Change address"</Button>
                         </div>
                     }.into_any()

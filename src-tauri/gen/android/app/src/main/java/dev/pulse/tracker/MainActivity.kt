@@ -10,6 +10,14 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 
 class MainActivity : TauriActivity() {
+  override fun onStop() {
+    WatchHeart.release(this)
+    super.onStop()
+  }
+  override fun onDestroy() {
+    WatchHeart.release(this)
+    super.onDestroy()
+  }
   override fun onCreate(savedInstanceState: Bundle?) {
     // Dark-first app: always light status/nav icons, whatever the system theme.
     enableEdgeToEdge(SystemBarStyle.dark(Color.TRANSPARENT), SystemBarStyle.dark(Color.TRANSPARENT))

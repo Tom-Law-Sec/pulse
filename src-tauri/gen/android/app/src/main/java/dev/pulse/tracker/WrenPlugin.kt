@@ -23,6 +23,9 @@ import app.tauri.plugin.JSObject
 import app.tauri.plugin.Plugin
 
 @InvokeArg
+class WatchArgs { var action: String = "status" }
+
+@InvokeArg
 class GbFetchArgs {
   var dest: String = ""
   var sig: String? = null
@@ -41,6 +44,17 @@ class UrlArgs {
 /** Rust (`wren_service`) starts and stops Wren's service here, after pairing and unpairing. */
 @TauriPlugin
 class WrenPlugin(private val activity: Activity) : Plugin(activity) {
+  private val heart = WatchHeart(activity)
+
+  @Command
+  fun watchHeart(invoke: Invoke) {
+    val action = invoke.parseArgs(WatchArgs::class.java).action
+    activity.runOnUiThread {
+      val state = heart.update(action)
+      invoke.resolve(JSObject().put("state",state).put("bpm",heart.bpm).put("steps",heart.steps).put("transfer",heart.transfer))
+    }
+  }
+
   override fun load(webView: WebView) {
     WrenNotify.foreground = true // loaded with the screen; the first onResume may have passed
     WrenNotify.takeIntent(activity.intent) // cold start from a notification

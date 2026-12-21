@@ -31,6 +31,14 @@ enum Use {
 /// Shared by the button, the messages and the overlay, which only meet in `chat/mod.rs`.
 static USE: LazyLock<ArcRwSignal<Use>> = LazyLock::new(|| ArcRwSignal::new(Use::Nothing));
 
+pub(super) fn activity() -> Option<WrenState> {
+    match USE.get() {
+        Use::Dictating(_) => Some(WrenState::Listening),
+        Use::Reading(_) => Some(WrenState::Talking),
+        _ => None,
+    }
+}
+
 fn new_id() -> u32 {
     use std::sync::atomic::{AtomicU32, Ordering};
     static N: AtomicU32 = AtomicU32::new(0);
@@ -485,7 +493,10 @@ pub fn VoiceMode() -> impl IntoView {
 
     let mood = Signal::derive(move || match t.phase.get() {
         Phase::Listening => WrenState::Listening,
-        Phase::Waiting => WrenState::Thinking,
+        Phase::Waiting => match chat.state.get() {
+            WrenState::Idle | WrenState::Talking => WrenState::Thinking,
+            state => state,
+        },
         Phase::Speaking => WrenState::Talking,
     });
     // The newest card that waits; a memo, so a streaming answer doesn't redraw it.

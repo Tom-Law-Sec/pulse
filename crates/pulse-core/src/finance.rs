@@ -1092,6 +1092,16 @@ impl Db {
             )?;
             log_change(&tx, "transactions", id, Op::Delete, source)?;
         }
+        // Imported Garmin working sets belong to their activities, including on undo.
+        let sets:Vec<String>=tx.prepare("SELECT id FROM workout_sets WHERE deleted_at IS NULL AND workout_id IN (SELECT id FROM workouts WHERE import_batch_id=?1 AND deleted_at IS NULL)")?
+            .query_map([batch_id],|r|r.get(0))?.collect::<Result<_,_>>()?;
+        for id in sets {
+            tx.execute(
+                "UPDATE workout_sets SET deleted_at=?2, updated_at=?2 WHERE id=?1",
+                params![id, now],
+            )?;
+            log_change(&tx, "workout_sets", &id, Op::Delete, source)?;
+        }
         // Gadgetbridge batches hold activities and daily steps instead.
         let mut n = ids.len();
         for table in ["workouts", "daily_activity", "health_metrics"] {

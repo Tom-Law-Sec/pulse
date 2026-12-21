@@ -25,7 +25,7 @@ pub fn ChatScreen() -> impl IntoView {
     // Listening while the user types, unless Wren is busy answering.
     let mood = crate::hub_ui::wren_mood(chat.state);
     let shown = Signal::derive(move || {
-        let s = mood.get();
+        let s = voice::activity().unwrap_or_else(|| mood.get());
         if typing.get() && !chat.busy.get() && s == WrenState::Idle {
             WrenState::Listening
         } else {
@@ -49,6 +49,32 @@ pub fn ChatScreen() -> impl IntoView {
             .await;
         });
     });
+    let pending = Memo::new(move |_| {
+        chat.log.with(|l| {
+            l.iter()
+                .filter(|e| e.card.as_ref().is_some_and(|c| c.state == "pending"))
+                .map(|e| e.id)
+                .collect::<Vec<_>>()
+        })
+    });
+    let next = RwSignal::new(0usize);
+    let jump = move |_| {
+        let ids = pending.get_untracked();
+        if ids.is_empty() {
+            if let Some(c) = chat
+                .asks
+                .with_untracked(|a| a.first().map(|e| e.conversation_id.clone()))
+            {
+                chat.open(&c);
+            }
+            return;
+        }
+        let index = next.get_untracked() % ids.len();
+        if let Some(el) = document().get_element_by_id(&format!("approval-{}", ids[index])) {
+            el.scroll_into_view();
+            next.set(index + 1);
+        }
+    };
     let empty = move || {
         if paired.get() {
             chat.log.with(Vec::is_empty)
@@ -59,9 +85,6 @@ pub fn ChatScreen() -> impl IntoView {
     view! {
         <div class="chat">
             <crate::hub_ui::HubBanner/>
-            {move || paired.get().then(|| chat.feed_err.get()).flatten().map(|e| view! {
-                <Banner tone=Tone::Info>{format!("Live chat paused: {e} Retrying…")}</Banner>
-            })}
             <threads::ThreadBar/>
             <div class="chat-head">
                 <Wren state=shown size=64 label=true/>
@@ -69,13 +92,16 @@ pub fn ChatScreen() -> impl IntoView {
                     <p class="t-md"><b>"Wren"</b></p>
                     <p class="muted t-sm">{move || match shown.get() {
                         WrenState::Listening => "Listening…",
+                        WrenState::Saving => "Saving to memory…",
+                        WrenState::Remembering => "Recalling…",
                         WrenState::Thinking => "Thinking…",
                         WrenState::Reading => "Reading your data…",
                         WrenState::Talking => "Typing…",
                         WrenState::Searching if paired.get() => "Working…",
                         WrenState::Asking => "Waiting for your answer",
                         WrenState::Error => "Something went wrong",
-                        WrenState::Offline => "Offline · can't reach your server",
+                        WrenState::Offline => "Reconnecting to your server…",
+                        _ if chat.feed_err.with(Option::is_some) && paired.get() => "Reconnecting to live chat…",
                         _ if paired.get() => "On your server",
                         _ => "Demo Wren · not connected to your server yet",
                     }}</p>
@@ -91,8 +117,11 @@ pub fn ChatScreen() -> impl IntoView {
                     view! { <Chip label=r on_click=Callback::new(move |_| chat.send(r2.clone(), || ()))/> }
                 }).collect_view()}
             </div>
-            <Show when=move || paired.get() && chat.log.with(|l| state::waiting(l))>
-                <p class="waiting t-sm" role="status">"Wren is waiting for your answer"</p>
+            <Show when=move || !pending.get().is_empty() || chat.asks.with(|a|!a.is_empty())>
+                <button class="review-waiting" type="button" on:click=jump>{move || {
+                    let n=pending.get().len();
+                    if chat.log.with(|l|state::waiting(l)) && n==1 {"Answer Wren".into()} else if n==0 {"Review in another chat".into()} else if n==1 {"Review waiting card".into()} else {format!("Next waiting card · {n}")}
+                }}</button>
             </Show>
             <composer::Composer/>
             <voice::VoiceMode/>

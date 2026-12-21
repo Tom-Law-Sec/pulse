@@ -25,6 +25,7 @@ impl Hub {
         let h = Hub(RwSignal::new(None), ctx);
         provide_context(h);
         h.sync();
+        window_event_listener_untyped("online", move |_| h.sync());
         if let Ok(handle) = set_interval_with_handle(move || h.tick(), Duration::from_secs(3)) {
             on_cleanup(move || handle.clear());
         }
@@ -69,13 +70,14 @@ pub fn use_hub() -> Hub {
 /// Wren's sprite state: sleeping while paired and the hub can't be reached, unless busy.
 pub fn wren_mood(state: RwSignal<WrenState>) -> Signal<WrenState> {
     let hub = use_hub();
+    let feed = crate::chat::use_chat().feed_err;
     Signal::derive(move || {
         let s = state.get();
         let offline = hub
             .0
             .get()
             .is_some_and(|h| h.paired && h.last_error.is_some());
-        if s == WrenState::Idle && offline {
+        if s == WrenState::Idle && offline && feed.with(Option::is_some) {
             WrenState::Offline
         } else {
             s
@@ -96,7 +98,7 @@ pub fn HubBanner() -> impl IntoView {
     move || {
         let s = hub.0.get()?;
         (s.paired && s.last_error.is_some()).then(|| {
-            view! { <Banner tone=Tone::Info>{format!("Wren offline · last synced {}", last_synced(&s))}</Banner> }
+            view! { <button class="retry-sync" on:click=move |_| hub.sync()><span>{format!("Last synced {}", last_synced(&s))}</span><b>"Retry sync"</b></button> }
         })
     }
 }

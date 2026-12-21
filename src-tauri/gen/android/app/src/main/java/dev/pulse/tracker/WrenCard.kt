@@ -75,6 +75,7 @@ object WrenCard {
   private fun notify(ctx: Context, id: String, n: Notification) {
     try {
       NotificationManagerCompat.from(ctx).notify(tag(id), NID, n)
+      WrenNotify.refreshGroup(ctx)
     } catch (e: SecurityException) {
       // notifications not allowed
     }
@@ -89,12 +90,14 @@ object WrenCard {
     val tap = open(ctx, id, m.conversationId ?: "main")
     val channel = WrenNotify.channelFor(m, WrenNotify.CH_REMINDERS)
     val neutral = NotificationCompat.Builder(ctx, channel)
+      .setGroup(WrenNotify.GROUP)
       .setSmallIcon(R.drawable.ic_wren)
       .setContentTitle("Wren needs your OK")
       .setContentText("Unlock the phone to read it")
       .setContentIntent(tap)
       .build()
     val b = NotificationCompat.Builder(ctx, channel)
+      .setGroup(WrenNotify.GROUP)
       .setSmallIcon(R.drawable.ic_wren)
       .setContentTitle(m.title)
       .setContentText(text.lineSequence().first())
@@ -121,6 +124,7 @@ object WrenCard {
   /** What the card's notification becomes after a tap. No buttons, so no second tap; it times out. */
   private fun status(ctx: Context, id: String, text: String) {
     notify(ctx, id, NotificationCompat.Builder(ctx, WrenNotify.CH_REMINDERS)
+      .setGroup(WrenNotify.GROUP)
       .setSmallIcon(R.drawable.ic_wren)
       .setContentTitle("Wren")
       .setContentText(text)

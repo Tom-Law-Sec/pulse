@@ -635,11 +635,7 @@ impl Db {
             merged_into,
             day_name,
         ) = row;
-        let rows = if source == "manual" {
-            self.set_rows(id)?
-        } else {
-            Vec::new()
-        };
+        let rows = self.set_rows(id)?;
         let done: Vec<&SetRow> = rows
             .iter()
             .filter(|r| r.input.done && !r.input.is_warmup)
@@ -717,7 +713,14 @@ impl Db {
                     .top_set(&r.exercise_id, Some(id))?
                     .map(|s| format!("last time: {}", fmt_set(&s)))
                     .filter(|s| s != "last time: ");
+                let (primary, secondary) = match self.exercise(&r.exercise_id) {
+                    Ok(e) => (e.primary, e.secondary),
+                    Err(Error::NotFound(_)) => Default::default(),
+                    Err(e) => return Err(e),
+                };
                 exercises.push(WorkoutExercise {
+                    primary,
+                    secondary,
                     exercise_id: r.exercise_id.clone(),
                     name: r.name.clone(),
                     order: r.order,
@@ -892,7 +895,7 @@ impl Db {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn insert_set(
+pub(crate) fn insert_set(
     tx: &Transaction,
     workout_id: &str,
     exercise_id: &str,

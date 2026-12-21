@@ -230,25 +230,63 @@ fn day_body(
 ) -> impl IntoView {
     let d = h.nutrition.clone();
     let t = d.totals;
-    let at_least = if t.kcal_missing > 0 { "at least " } else { "" };
-    let eaten = match d.targets.kcal {
-        Some(k) => format!("{at_least}{:.0} / {:.0} kcal eaten", t.kcal, k),
-        None => format!("{at_least}{:.0} kcal eaten", t.kcal),
+    let steps = h
+        .steps
+        .map(workouts_ui::thousands)
+        .unwrap_or_else(|| "—".into());
+    let metric = |key: &str| h.metrics.iter().find(|(k, _)| k == key).map(|p| p.1);
+    let pulse = metric("watch_last_hr")
+        .or_else(|| metric("resting_hr"))
+        .map(|n| format!("{n:.0}"))
+        .unwrap_or_else(|| "—".into());
+    let pulse_label = if metric("watch_last_hr").is_some() {
+        "Latest HR"
+    } else if metric("resting_hr").is_some() {
+        "Resting HR"
+    } else {
+        "Heart rate"
     };
-    // "1 workout · 8,400 steps · 1,950 / 2,400 kcal eaten"
-    let workouts = h.activities.iter().filter(|a| a.source == "manual").count();
-    let mut parts = Vec::new();
-    if workouts > 0 {
-        parts.push(format!(
-            "{workouts} workout{}",
-            if workouts == 1 { "" } else { "s" }
-        ));
-    }
-    if let Some(s) = h.steps {
-        parts.push(format!("{} steps", workouts_ui::thousands(s)));
-    }
-    parts.push(eaten);
-    let summary = parts.join(" · ");
+    let oxygen = metric("vo2_max")
+        .map(|n| format!("{n:.1}"))
+        .unwrap_or_else(|| "—".into());
+    let active: Vec<_> = h
+        .activities
+        .iter()
+        .filter(|a| a.merged_into.is_none())
+        .collect();
+    let calories: Vec<_> = active.iter().filter_map(|a| a.kcal).collect();
+    let burned = if calories.is_empty() {
+        "—".to_string()
+    } else {
+        format!("{:.0}", calories.iter().sum::<f64>())
+    };
+    let latest = LocalResource::new(move || async move {
+        if h.date != today() {
+            return None;
+        }
+        ipc::call0::<Vec<pulse_types::WorkoutSummary>>("workout_history")
+            .await
+            .ok()?
+            .into_iter()
+            .filter(|a| a.local_date <= h.date && a.merged_into.is_none())
+            .max_by_key(|a| a.started_at.clone())
+    });
+    let selected = active
+        .iter()
+        .max_by_key(|a| &a.started_at)
+        .map(|a| (*a).clone());
+    let recent = move || {
+        selected.clone().or_else(||latest.get().flatten()).map(|a|{
+        let id=a.id.clone();
+        let title=format!("{} · {}",a.title,a.local_date.format("%-d %b"));
+        let detail=workouts_ui::summary_line(&a);
+        view!{<button class="recent-session" on:click=move |_|nav.push(Screen::Workout(id.clone()))>
+            <span>"Latest activity"</span><strong>{title}</strong><small>{detail}</small>
+        </button>}
+    })
+    };
+    let missing =
+        h.steps.is_none() && metric("watch_last_hr").is_none() && metric("resting_hr").is_none();
     let watch = watch_rows(&h.metrics);
     let workouts_section = workouts_ui::health_section(h, ctx, nav);
     let date = d.date;
@@ -258,7 +296,14 @@ fn day_body(
         }
     };
     view! {
-        <p class="day-summary">{summary}</p>
+        <section class="health-board" aria-label="Daily activity">
+            <div class="health-tile steps"><span><leptos_icons::Icon icon=icondata::LuFootprints/>"Steps"</span><b>{steps}</b><small>"Daily total"</small></div>
+            <div class="health-tile burn"><span><leptos_icons::Icon icon=icondata::LuFlame/>"Burned"</span><b>{burned}</b><small>"Workout kcal"</small></div>
+            <div class="health-tile pulse"><span><leptos_icons::Icon icon=icondata::LuHeart/>{pulse_label}</span><b>{pulse}</b><small>"Beats / min"</small></div>
+            <div class="health-tile air"><span><leptos_icons::Icon icon=icondata::LuWind/>"VO₂ max"</span><b>{oxygen}</b><small>"mL / kg / min"</small></div>
+            {recent}
+            {missing.then(||view!{<button class="health-connect" on:click=move |_|nav.push(Screen::GbImport)>"Connect watch or import activity →"</button>})}
+        </section>
         {(!watch.is_empty()).then(|| view! {
             <Card title="From your watch">
                 <div class="figures">
@@ -267,6 +312,8 @@ fn day_body(
             </Card>
         })}
         <Card on_click=Callback::new(to_meals)>
+            <h3 class="card-title">"Nutrition"</h3>
+            {(t.kcal_missing>0).then(||view!{<p class="t-sm muted">"Partial calorie total"</p>})}
             <div class="nutri">
                 <Ring value=t.kcal target=d.targets.kcal label=format!("{:.0} kcal eaten", t.kcal)/>
                 <div class="macros">

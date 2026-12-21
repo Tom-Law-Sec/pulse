@@ -963,6 +963,10 @@ pub struct WorkoutSet {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct WorkoutExercise {
+    #[serde(default)]
+    pub primary: Vec<String>,
+    #[serde(default)]
+    pub secondary: Vec<String>,
     pub exercise_id: String,
     pub name: String,
     pub order: u32,

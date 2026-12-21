@@ -262,6 +262,13 @@ pub async fn gb_pick(app: AppHandle, utc_offset_s: i32) -> Result<Option<GbPrevi
         let bytes = std::io::copy(&mut src, &mut out)
             .map_err(|e| format!("Couldn't read the file: {e}"))?;
         drop(out);
+        if bytes <= 4 * 1024 * 1024 {
+            let raw = std::fs::read(&copy).map_err(|_| "Cannot read the selected file.")?;
+            if raw.get(8..12) == Some(b".FIT") {
+                let _ = std::fs::remove_file(&copy);
+                return crate::garmin::decode(&raw, utc_offset_s).map(|d| (d, vec![]));
+            }
+        }
         let mut files = vec![copy.clone()];
         let db_path = match gadgetbridge::prepare(&copy, &dir) {
             Ok(p) => p,
@@ -338,7 +345,7 @@ const SIG_KEY: &str = "gadgetbridge.export_sig";
 const LAST_KEY: &str = "gadgetbridge.last_import";
 const FOLDER_KEY: &str = "gadgetbridge.folder";
 /// How often the linked export is checked while the app is open.
-const EVERY: std::time::Duration = std::time::Duration::from_secs(15 * 60);
+const EVERY: std::time::Duration = std::time::Duration::from_secs(55);
 
 /// When `gb_auto` last looked, so the UI can call it freely.
 #[derive(Default)]
@@ -408,7 +415,7 @@ struct Fetched {
     state: String,
 }
 
-/// Imports the linked export when it changed. At most every 15 min unless `force`. Returns the
+/// Imports the linked export when it changed. Throttled just below the one-minute poll interval unless `force`. Returns the
 /// result when something was read, None when there was nothing to do.
 #[tauri::command(rename_all = "snake_case")]
 pub async fn gb_auto(
@@ -618,4 +625,87 @@ pub fn media_download(app: AppHandle) -> Result<(), String> {
 #[tauri::command(rename_all = "snake_case")]
 pub fn media_cancel(st: State<'_, MediaState>) {
     st.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Only a local user gesture may start discovery. Device identifiers never cross IPC.
+#[tauri::command(rename_all = "snake_case")]
+pub async fn watch_heart(app: AppHandle, action: String) -> Result<serde_json::Value, String> {
+    if !matches!(action.as_str(), "status" | "start" | "direct" | "stop") {
+        return Err("Unknown watch action".into());
+    }
+    plugin(&app, "watchHeart", serde_json::json!({"action":action})).await
+}
+
+/// Consume complete files only. The Android receiver publishes them by atomic rename.
+/// Step totals are cumulative, never deltas. One batch per poll, with the usual undo.
+#[tauri::command(rename_all = "snake_case")]
+pub async fn watch_sync(app: AppHandle, utc_offset_s: i32) -> Result<Option<GbResult>, String> {
+    if !(-50400..=50400).contains(&utc_offset_s) {
+        return Err("Invalid time zone.".into());
+    }
+    let sample = watch_heart(app.clone(), "status".into()).await?;
+    let dir = app
+        .path()
+        .app_cache_dir()
+        .map_err(|_| "No cache folder.")?
+        .join("pulse-watch");
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut data = GbData {
+            devices: 1,
+            sample_tables: vec!["Garmin FIT".into()],
+            ..Default::default()
+        };
+        let day = (Utc::now() + chrono::Duration::seconds(utc_offset_s.into())).date_naive();
+        if let Some(bpm) = sample["bpm"].as_u64().filter(|n| (1..=300).contains(n)) {
+            data.health.push((day, "watch_last_hr".into(), bpm as f64));
+        }
+        if let Some(steps) = sample["steps"]
+            .as_i64()
+            .filter(|n| (0..=300000).contains(n))
+        {
+            data.daily_steps.push((day, steps));
+        }
+        let mut files = vec![];
+        let mut rejected = false;
+        if dir.is_dir() {
+            for entry in std::fs::read_dir(dir)
+                .map_err(|_| "Cannot read the watch cache.")?
+                .flatten()
+                .take(16)
+            {
+                let path = entry.path();
+                if path.extension().and_then(|s| s.to_str()) != Some("fit") {
+                    continue;
+                }
+                let bytes = std::fs::read(&path).map_err(|_| "Cannot read a workout.")?;
+                match crate::garmin::decode(&bytes, utc_offset_s) {
+                    Ok(d) => {
+                        data.activities.extend(d.activities);
+                        data.health.extend(d.health);
+                    }
+                    Err(_) => rejected = true,
+                }
+                files.push(path);
+            }
+        }
+        if files.is_empty() && data.daily_steps.is_empty() && data.health.is_empty() {
+            return Ok(None);
+        }
+        data.activities.sort_by_key(|a| a.start_ms);
+        data.activities.dedup_by_key(|a| a.start_ms);
+        let result = with(&app.state::<DbState>(), |db| {
+            db.gb_commit(&data, "Garmin direct", Source::Import)
+        })?;
+        for file in files {
+            let _ = std::fs::remove_file(file);
+        }
+        if rejected {
+            return Err(
+                "A watch file was incomplete or unsupported. Check workout history.".to_string(),
+            );
+        }
+        Ok(Some(result))
+    })
+    .await
+    .map_err(|_| "Watch import interrupted.".to_string())?
 }

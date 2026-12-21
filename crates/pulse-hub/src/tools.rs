@@ -111,7 +111,7 @@ fn tools() -> Vec<Tool> {
         },
         Tool {
             name: "workouts.get",
-            description: "One workout with every set (weight, reps, RPE), feel and notes.",
+            description: "One workout with every set (weight, reps, RPE), exercise library primary and secondary muscles, feel and notes. Count completed non-warmup sets only. Primary takes precedence over secondary.",
             props: props!("id": {"type": "string"}),
             required: &["id"],
         },

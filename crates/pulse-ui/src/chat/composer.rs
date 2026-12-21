@@ -612,9 +612,6 @@ pub fn Composer() -> impl IntoView {
                 </ul>
             </Show>
             {move || why().map(|w| view! { <p class="composer-note" role="status">{w}</p> })}
-            {move || (chat.paired() && chat.feed_err.with(Option::is_some)).then(|| view! {
-                <p class="composer-note offline" role="status">"Offline · can't reach Wren's hub. Trying again…"</p>
-            })}
             <div class="composer-row">
                 <Show when=move || chat.paired()>
                     <IconButton icon=icondata::LuPlus label="Attach, tools and model" on_click=Callback::new(move |_| options.set(true))/>

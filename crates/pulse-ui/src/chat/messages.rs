@@ -66,17 +66,21 @@ pub fn Messages() -> impl IntoView {
     let chat = use_chat();
     let sticky = RwSignal::new(true);
     // Stay at the bottom only when the reader is there. Fetch older messages near the top.
-    window_event_listener(leptos::ev::scroll, move |_| {
+    let scroll = window_event_listener(leptos::ev::scroll, move |_| {
+        let Some(was_near) = sticky.try_get_untracked() else {
+            return;
+        };
         let near = at_bottom();
-        if sticky.get_untracked() != near {
+        if was_near != near {
             sticky.set(near);
         }
         if window().scroll_y().unwrap_or(f64::MAX) < TOP {
             chat.older();
         }
     });
+    on_cleanup(move || scroll.remove());
     let follow = Callback::new(move |()| {
-        if sticky.get_untracked() {
+        if sticky.try_get_untracked() == Some(true) {
             scroll_to_end();
         }
     });
@@ -85,7 +89,7 @@ pub fn Messages() -> impl IntoView {
         chat.log.track();
         // Content that shrinks (another chat opened) sends no scroll event: look again.
         request_animation_frame(move || {
-            if !sticky.get_untracked() && at_bottom() {
+            if sticky.try_get_untracked() == Some(false) && at_bottom() {
                 sticky.set(true);
             }
         });
@@ -255,7 +259,7 @@ fn entry_view(
                 true => (why, None),
                 false => (None, why),
             };
-            view! { <li class="msg wren card-msg">{why.map(|t| view! { <p class="card-why">{t}</p> })}<ApprovalBox card=c about=about/></li> }.into_any()
+            view! { <li id=format!("approval-{id}") class="msg wren card-msg">{why.map(|t| view! { <p class="card-why">{t}</p> })}<ApprovalBox card=c about=about/></li> }.into_any()
         }
         ("owner", _) => {
             let mine = Memo::new(move |_| owner.get() == Some(id));

@@ -30,6 +30,9 @@ fn hub(name: &str) -> Hub {
     s.set_device_settings(
         &device,
         &[
+            ("watch.bpm".into(), "87".into()),
+            ("watch.steps".into(), "4567".into()),
+            ("watch.transfer".into(), "Receiving workout".into()),
             ("finance.currency".into(), "GBP".into()),
             ("tz".into(), "Europe/London".into()),
         ],
@@ -85,6 +88,20 @@ fn phone_data_reaches_wren_in_every_module() {
     phone.load_demo(today, Utc::now(), "Europe/London").unwrap();
     seed_what_the_demo_lacks(&mut phone);
     let h = hub("e2e");
+    assert_eq!(
+        count(
+            &h,
+            "SELECT count(*) AS n FROM wren_device_settings WHERE key='watch.bpm' AND value='87'"
+        ),
+        1
+    );
+    assert_eq!(
+        count(
+            &h,
+            "SELECT count(*) AS n FROM wren_device_settings WHERE (key='watch.steps' AND value='4567') OR (key='watch.transfer' AND value='Receiving workout')"
+        ),
+        2
+    );
     push(&phone, &h);
 
     let habits = call(&h, "habits.list", &json!({})).unwrap();
@@ -99,6 +116,15 @@ fn phone_data_reaches_wren_in_every_module() {
     );
     let w = call(&h, "workouts.history", &json!({ "limit": 5 })).unwrap();
     assert!(!data(&w).as_array().unwrap().is_empty());
+    let mut found = false;
+    for session in data(&w).as_array().unwrap() {
+        let detail = call(&h, "workouts.get", &json!({"id":session["id"]})).unwrap();
+        for row in data(&detail)["exercises"].as_array().unwrap() {
+            assert!(row["primary"].is_array() && row["secondary"].is_array());
+            found = true;
+        }
+    }
+    assert!(found);
     let m = call(&h, "finance.month", &json!({})).unwrap();
     assert!(data(&m)["out_minor"].as_i64().unwrap_or(0) > 0 || data(&m).is_object());
     let o = call(&h, "today_overview", &json!({})).unwrap();
@@ -610,6 +636,14 @@ fn every_user_action_has_a_wren_tool() {
         ("calendar_sync", "the hub runs its own CalDAV sync (D43)"),
         ("csv_pick", "file picker; Wren reads imported rows"),
         ("csv_commit", "file import; Wren reads imported rows"),
+        (
+            "watch_heart",
+            "phone Bluetooth consent and selection; readings via wren_device_settings",
+        ),
+        (
+            "watch_sync",
+            "phone Bluetooth cache import, verified through health.day and workouts.get",
+        ),
         ("gb_pick", "file picker; Wren reads imported activity"),
         ("gb_commit", "file import; Wren reads imported activity"),
         (
@@ -863,4 +897,72 @@ fn today_overview_skips_approval_messages() {
     let text = r.to_string();
     assert!(text.contains("Gym?"), "{text}");
     assert!(!text.contains("Wren needs your OK"), "{text}");
+}
+
+#[test]
+fn direct_watch_values_reach_health_day() {
+    let date = NaiveDate::from_ymd_opt(2026, 12, 20).unwrap();
+    let mut phone = Db::open_in_memory().unwrap();
+    let sample = pulse_core::gadgetbridge::GbData {
+        daily_steps: vec![(date, 4567)],
+        health: vec![
+            (date, "watch_last_hr".into(), 87.),
+            (date, "vo2_max".into(), 47.5),
+        ],
+        sample_tables: vec!["Garmin FIT".into()],
+        ..Default::default()
+    };
+    phone
+        .gb_commit(&sample, "Garmin direct", Source::Import)
+        .unwrap();
+    let h = hub("direct-watch");
+    push(&phone, &h);
+    let response = call(&h, "health.day", &json!({"date":date})).unwrap();
+    assert_eq!(data(&response)["steps"], 4567);
+    assert_eq!(
+        data(&response)["metrics"],
+        json!([["vo2_max", 47.5], ["watch_last_hr", 87.0]])
+    );
+}
+
+#[test]
+fn wren_can_sort_synthetic_payments_and_undo() {
+    let h = hub("payment-sort");
+    call(
+        &h,
+        "finance.add_category",
+        &json!({"name":"QA Transport","kind":"out"}),
+    )
+    .unwrap();
+    let categories = call(&h, "finance.categories", &json!({})).unwrap();
+    let category = data(&categories)
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["name"] == "QA Transport")
+        .unwrap();
+    for dir in ["out", "out", "in"] {
+        call(&h,"finance.add_transaction",&json!({"local_date":"2026-12-01","amount_minor":220,"currency":"GBP","direction":dir,"payee":"QA Transit"})).unwrap();
+    }
+    let groups = call(&h, "finance.uncategorised", &json!({})).unwrap();
+    let outgoing = data(&groups)
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|g| g["direction"] == "out")
+        .unwrap();
+    assert_eq!(outgoing["count"], 2);
+    let result = call(
+        &h,
+        "finance.categorise",
+        &json!({"ids":outgoing["ids"],"category_id":category["id"]}),
+    )
+    .unwrap();
+    assert_eq!(result["status"], "done");
+    let left = call(&h, "finance.uncategorised", &json!({})).unwrap();
+    assert_eq!(data(&left).as_array().unwrap().len(), 1);
+    assert_eq!(data(&left)[0]["direction"], "in");
+    call(&h, "actions.undo", &json!({"id":result["action_id"]})).unwrap();
+    let restored = call(&h, "finance.uncategorised", &json!({})).unwrap();
+    assert_eq!(data(&restored).as_array().unwrap().len(), 2);
 }

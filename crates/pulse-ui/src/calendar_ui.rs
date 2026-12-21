@@ -287,6 +287,15 @@ fn ev_colour(c: &Option<String>) -> String {
     }
 }
 
+thread_local! {
+    static CHOSEN_HOUR: std::cell::Cell<Option<i32>> = const { std::cell::Cell::new(None) };
+    static CAL_DAY: std::cell::Cell<Option<NaiveDate>> = const { std::cell::Cell::new(None) };
+}
+
+fn week_start(day: NaiveDate) -> NaiveDate {
+    day - Duration::days(day.weekday().num_days_from_monday().into())
+}
+
 /// One day as an hour grid from `from_h` to `to_h`: all-day chips on top, event blocks, and a red
 /// line at the current time on today.
 pub(crate) fn day_grid(
@@ -327,7 +336,11 @@ pub(crate) fn day_grid(
             })}
             <div class="gday-grid" style:height=format!("{}px", f64::from(to_h - from_h) * HOUR_PX)>
                 {(from_h..to_h).map(|h| view! {
-                    <div class="gday-hour" style:top=px(h * 60)><span class="mono">{format!("{h:02}:00")}</span></div>
+                    <button class="gday-hour" type="button" style:top=px(h * 60) style:height=format!("{HOUR_PX}px")
+                        aria-label=format!("Add event at {h:02}:00") on:click=move |_| {
+                            CHOSEN_HOUR.set(Some(h));
+                            nav.push(Screen::EventEdit(None,Some(day)));
+                        }><span class="mono">{format!("{h:02}:00")}</span></button>
                 }).collect_view()}
                 {placed.into_iter().map(|p| {
                     let id = p.event.id.clone();
@@ -398,13 +411,15 @@ pub fn CalendarScreen() -> impl IntoView {
     let month_view = RwSignal::new(false);
     // Day view (hour grid) is the default, like Google Calendar.
     let day_view = RwSignal::new(true);
-    let day = RwSignal::new(today());
-    let month = RwSignal::new(today().with_day(1).expect("day 1"));
-    let selected = RwSignal::new(today());
+    let initial = CAL_DAY.get().unwrap_or_else(today);
+    let day = RwSignal::new(initial);
+    let month = RwSignal::new(initial.with_day(1).expect("day 1"));
+    let selected = day;
+    Effect::new(move || CAL_DAY.set(Some(day.get())));
     let grid_ref = NodeRef::<leptos::html::Div>::new();
     let from = Memo::new(move |_| {
         if day_view.get() {
-            day.get()
+            week_start(day.get())
         } else if month_view.get() {
             let m = month.get();
             m - Duration::days(i64::from(m.weekday().num_days_from_monday()))
@@ -414,7 +429,7 @@ pub fn CalendarScreen() -> impl IntoView {
     });
     let to = Memo::new(move |_| {
         if day_view.get() {
-            day.get()
+            week_start(day.get()) + Duration::days(6)
         } else if month_view.get() {
             from.get() + Duration::days(41)
         } else {
@@ -461,7 +476,7 @@ pub fn CalendarScreen() -> impl IntoView {
             <div class="row-wrap">
                 <Chip label="Day".into() selected=Signal::derive(move || day_view.get()) on_click=Callback::new(move |_| day_view.set(true))/>
                 <Chip label="Agenda".into() selected=Signal::derive(move || !day_view.get() && !month_view.get()) on_click=Callback::new(move |_| { day_view.set(false); month_view.set(false) })/>
-                <Chip label="Month".into() selected=Signal::derive(move || !day_view.get() && month_view.get()) on_click=Callback::new(move |_| { day_view.set(false); month_view.set(true) })/>
+                <Chip label="Month".into() selected=Signal::derive(move || !day_view.get() && month_view.get()) on_click=Callback::new(move |_| { month.set(day.get_untracked().with_day(1).unwrap()); day_view.set(false); month_view.set(true) })/>
                 <span class="grow"></span>
                 <IconButton icon=icondata::LuRefreshCw label="Sync now" on_click=Callback::new(move |_| sync_tapped(ctx, status))/>
             </div>
@@ -476,7 +491,7 @@ pub fn CalendarScreen() -> impl IntoView {
                     // Open near the current time (or 07:00 on other days), as Google Calendar does.
                     let start_h = if d == today() { Local::now().hour().saturating_sub(1) } else { 7 };
                     request_animation_frame(move || {
-                        if let Some(el) = grid_ref.get_untracked() {
+                        if let Some(el) = grid_ref.try_get_untracked().flatten() {
                             el.set_scroll_top((f64::from(start_h) * HOUR_PX) as i32);
                         }
                     });
@@ -486,6 +501,15 @@ pub fn CalendarScreen() -> impl IntoView {
                             <span class="gday-date">{day_heading(d)}</span>
                             <IconButton icon=icondata::LuChevronRight label="Next day" on_click=Callback::new(move |_| day.update(|d| *d += Duration::days(1)))/>
                             {(d != today()).then(|| view! { <Button variant=Variant::Ghost small=true on_click=Callback::new(move |_| day.set(today()))>"Today"</Button> })}
+                        </div>
+                        <div class="week-rail">
+                            {(0..7).map(|i|{
+                                let date=week_start(d)+Duration::days(i);
+                                let n=list.iter().filter(|e|e.first_day<=date.to_string() && e.last_day>=date.to_string()).count();
+                                view!{<button class:chosen=date==d class:marked={n>0} aria-label=format!("{} · {n} events",date.format("%A %d %B")) on:click=move |_|day.set(date)>
+                                    <span>{date.format("%a").to_string()}</span><strong>{date.day()}</strong>
+                                </button>}
+                            }).collect_view()}
                         </div>
                         <div class="gday-scroll" node_ref=grid_ref>{day_grid(&list, d, 0, 24)}</div>
                     }.into_any()
@@ -650,7 +674,9 @@ fn EventForm(
 ) -> impl IntoView {
     let ctx = use_ctx();
     let nav = use_nav();
-    let day = date.unwrap_or_else(today).to_string();
+    let start_day = date.unwrap_or_else(|| CAL_DAY.get().unwrap_or_else(today));
+    let hour = CHOSEN_HOUR.take().unwrap_or(9);
+    let day = start_day.to_string();
     let default_cal = cals
         .iter()
         .find(|c| c.is_default)
@@ -665,9 +691,9 @@ fn EventForm(
         location: String::new(),
         all_day: false,
         start_date: day.clone(),
-        start_time: "09:00".into(),
-        end_date: day,
-        end_time: "10:00".into(),
+        start_time: format!("{hour:02}:00"),
+        end_date: (start_day + Duration::days(i64::from(hour == 23))).to_string(),
+        end_time: format!("{:02}:00", (hour + 1) % 24),
     });
     let cal = RwSignal::new(inp.calendar_id.clone());
     let summary = RwSignal::new(inp.summary);
@@ -1057,4 +1083,10 @@ mod tests {
         assert_eq!(ev_colour(&Some("#0082c9".into())), "#0082c9");
         assert_eq!(ev_colour(&Some("red;x:y".into())), "var(--accent)");
     }
+}
+
+#[test]
+fn week_across_year_boundary() {
+    let sunday = NaiveDate::from_ymd_opt(2027, 1, 3).unwrap();
+    assert_eq!(week_start(sunday).to_string(), "2026-12-28");
 }

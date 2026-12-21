@@ -277,8 +277,9 @@ async fn second_answer_is_409() {
     );
     assert_eq!(state(&e.hub, &id), "denied");
 
-    let want =
-        format!("Plan {id} on home-server [systemctl restart -- jellyfin] was denied by the owner.");
+    let want = format!(
+        "Plan {id} on home-server [systemctl restart -- jellyfin] was denied by the owner."
+    );
     wait_for("denied note", || {
         log(&e.hub)
             .iter()
@@ -654,7 +655,11 @@ fn outcome_summary_is_trimmed() {
     let big = "é".repeat(3000);
     let r = json!({"ok": true, "steps": [{"text": "journalctl -u x", "exit": 0, "output": big, "truncated": true, "timed_out": false},
                                           {"text": "sleep 999", "exit": null, "output": "", "truncated": false, "timed_out": true}]});
-    let s = ops::outcome_text("Plan p1 on home-server [x], approved by the owner", true, &r);
+    let s = ops::outcome_text(
+        "Plan p1 on home-server [x], approved by the owner",
+        true,
+        &r,
+    );
     assert!(
         s.starts_with("Plan p1 on home-server [x], approved by the owner; result: done"),
         "{s}"

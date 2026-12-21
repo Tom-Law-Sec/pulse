@@ -75,8 +75,29 @@ class NotebookActivity : ComponentActivity() {
         }
       }
     }
-    setContentView(w)
-    ViewCompat.setOnApplyWindowInsetsListener(w) { v, insets ->
+    val root = android.widget.LinearLayout(this).apply {
+      orientation = android.widget.LinearLayout.VERTICAL
+      setBackgroundColor(Color.rgb(20,20,21))
+    }
+    val toolbar = android.widget.LinearLayout(this)
+    fun control(label:String, action:()->Unit) = android.widget.Button(this).apply {
+      text=label
+      isAllCaps=false
+      setBackgroundColor(Color.TRANSPARENT)
+      setTextColor(Color.WHITE)
+      setOnClickListener { action() }
+    }
+    toolbar.addView(control("‹  Pulse") { finish() })
+    toolbar.addView(android.widget.TextView(this).apply {
+      text="Notebook"
+      gravity=android.view.Gravity.CENTER
+      setTextColor(Color.WHITE)
+    },android.widget.LinearLayout.LayoutParams(0,-1,1f))
+    toolbar.addView(control("Reload") { w.reload() })
+    root.addView(toolbar)
+    root.addView(w,android.widget.LinearLayout.LayoutParams(-1,0,1f))
+    setContentView(root)
+    ViewCompat.setOnApplyWindowInsetsListener(root) { v, insets ->
       val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
       val ime = insets.getInsets(WindowInsetsCompat.Type.ime())
       v.setPadding(bars.left, bars.top, bars.right, maxOf(bars.bottom, ime.bottom))

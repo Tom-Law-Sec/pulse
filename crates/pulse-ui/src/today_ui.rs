@@ -85,7 +85,7 @@ pub fn insight_text(i: &Insight) -> (String, Screen) {
 #[component]
 pub fn TodayScreen() -> impl IntoView {
     view! {
-        <div class="stack-lg">
+        <div class="stack-lg dashboard">
             <crate::hub_ui::HubBanner/>
             <Welcome/>
             <WrenPanel/>
@@ -109,6 +109,7 @@ fn WrenPanel() -> impl IntoView {
         }
         nav.tab(Screen::Chat);
     };
+    let mood = crate::hub_ui::wren_mood(chat.state);
     let said = move || {
         if chat.paired() {
             return chat.log.with(|l| {
@@ -136,9 +137,9 @@ fn WrenPanel() -> impl IntoView {
     view! {
         <section class="wren-hero" aria-label="Wren">
             <div class="wren-hero-top">
-                <crate::wren::Wren state=crate::hub_ui::wren_mood(chat.state) size=64/>
+                <crate::wren::Wren state=mood size=76/>
                 <div class="wren-say">
-                    <span class="mono">"Wren"</span>
+                    <span class="mono">"Wren · "{move || mood.get().label()}</span>
                     <p>{move || said().unwrap_or_else(|| "Ask me about your day.".to_string())}</p>
                 </div>
             </div>
@@ -201,6 +202,7 @@ fn TasksAndHabits() -> impl IntoView {
                         <h2 class="section-title">"Tasks"</h2>
                         <span class="mono">{(total > 0).then(|| format!("{done} of {total}"))}</span>
                     </div>
+                    {(total>0).then(|| bar(pct(done as i64,total as i64)))}
                     <crate::habits_ui::Todos todos=o.todos.clone() today=today>{habit_rows}</crate::habits_ui::Todos>
                 </section>
                 <section class="section">
