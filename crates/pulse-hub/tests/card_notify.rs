@@ -223,3 +223,46 @@ async fn card_route_needs_the_phone_token() {
         .unwrap();
     assert_eq!(r.status(), 401);
 }
+
+/// A tool call held by the permission plugin runs where the tool lives, with its arguments only in
+/// the chat: it says so, and it has to be opened.
+#[tokio::test]
+async fn a_plugin_card_is_not_called_sandboxed_or_approvable() {
+    let e = env().await;
+    let file = |prompt: &str| {
+        let s = e.hub.store.lock().unwrap();
+        let id = s
+            .add_approval(
+                "hermes_approval",
+                None,
+                Some("r"),
+                Some(prompt),
+                prompt,
+                None,
+            )
+            .unwrap();
+        s.approval(&id).unwrap().unwrap()
+    };
+    let row = file("media_delete (plugin approval rule)");
+    let (text, approvable) = ops::shown(&row);
+    assert!(!approvable);
+    assert!(
+        text.contains("tool request") && text.contains("media_delete"),
+        "{text}"
+    );
+    assert!(!text.contains("sandbox"), "{text}");
+    let body = json!({"choice": "approve", "digest": ops::digest_hex(&text)});
+    let r = answer(&e, &row.id, body).await;
+    assert_eq!(r.status(), 422);
+    let why = r.text().await.unwrap();
+    assert!(why.contains("Open"), "{why}");
+    assert_eq!(state(&e, &row.id), "pending");
+    // A shell command stays a sandbox prompt, whatever words it ends in.
+    for cmd in ["ls -la", "rm -rf x (plugin approval rule)"] {
+        let (text, approvable) = ops::shown(&file(cmd));
+        assert!(
+            approvable && text.contains("runs in Wren's sandbox"),
+            "{text}"
+        );
+    }
+}

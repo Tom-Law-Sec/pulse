@@ -17,7 +17,7 @@ h1, h2, h3, p { margin: 0; }
 /* Signature: only on items Wren is waiting on. */
 .wren-mark { width: 16px; height: 16px; flex: none; color: var(--accent); }
 .error-text { color: var(--error-text); }
-:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+:focus-visible { outline: 2px solid var(--accent-text); outline-offset: 2px; }
 svg { flex: none; }
 
 /* ---- shell ---- */
@@ -182,7 +182,7 @@ input::placeholder, textarea::placeholder { color: var(--text-faint); }
 .toggle-track::after { content: ""; position: absolute; top: 3px; left: 3px; width: 18px; height: 18px; border-radius: 50%; background: var(--text-muted); transition: transform var(--dur-fast) var(--ease), background-color var(--dur-fast) var(--ease); }
 .toggle input:checked + .toggle-track { background: var(--primary-bg); }
 .toggle input:checked + .toggle-track::after { transform: translateX(16px); background: var(--primary-fg); }
-.toggle input:focus-visible + .toggle-track { outline: 2px solid var(--accent); outline-offset: 2px; }
+.toggle input:focus-visible + .toggle-track { outline: 2px solid var(--accent-text); outline-offset: 2px; }
 
 /* ---- sheet ---- */
 .scrim { position: fixed; inset: 0; z-index: 10; background: var(--scrim); }
@@ -445,7 +445,8 @@ button.card:active { background: var(--surface-2); }
 .match { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2); font-size: var(--fs-xs); line-height: var(--lh-xs); color: var(--success); }
 .match.weak { color: var(--warn); }
 .match.new { color: var(--text-muted); }
-.link { min-height: 32px; padding: 0 var(--sp-2); border: 0; background: transparent; color: var(--text-muted); font: inherit; text-decoration: underline; text-underline-offset: 2px; }
+.link { position: relative; min-height: 32px; padding: 0 var(--sp-2); border: 0; background: transparent; color: var(--text-muted); font: inherit; text-decoration: underline; text-underline-offset: 2px; }
+.link::after { content: ""; position: absolute; inset: -6px 0; } /* 44px hit area */
 .row.unparsed { background: var(--warn-soft); }
 .weekday-map { display: grid; grid-template-columns: repeat(7, 1fr); gap: var(--sp-1); }
 .wd { min-height: 64px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; padding: var(--sp-1); border: 1px solid var(--border); border-radius: var(--r-md); background: transparent; color: var(--text-muted); font: inherit; }
@@ -462,6 +463,8 @@ button.card:active { background: var(--surface-2); }
 .set-time { flex: 1; text-align: center; font-variant-numeric: tabular-nums; }
 .stepper { flex: 1; display: flex; align-items: center; min-width: 0; }
 .step { width: 40px; min-height: var(--touch); flex: none; border: 1px solid var(--border); background: var(--surface-2); color: var(--text); font-size: var(--fs-lg); }
+.stepper .step { position: relative; }
+.stepper .step::after { content: ""; position: absolute; inset: 0 -3px; } /* 44px wide hit area */
 .step:first-child { border-radius: var(--r-md) 0 0 var(--r-md); }
 .step:last-child { border-radius: 0 var(--r-md) var(--r-md) 0; }
 .num { width: 100%; min-width: 0; min-height: var(--touch); text-align: center; border: 1px solid var(--border); border-left: 0; border-right: 0; background: var(--surface-1); color: var(--text); font: inherit; font-variant-numeric: tabular-nums; }
@@ -579,7 +582,10 @@ button.num-row { width: 100%; border: 0; background: transparent; color: inherit
 .robin.Offline .head {transform:translateY(6px) rotate(12deg)}
 .robin.Asking .head {transform:rotate(-15deg)}
 .retry-sync {display:flex;align-items:center;justify-content:space-between;font-size:var(--fs-sm);min-height:44px;background:var(--surface-1);border:1px solid var(--border);border-radius:var(--r-lg);padding:0 16px;color:var(--text-muted)}
-.retry-sync b {color:var(--accent-text)}
+.retry-sync b {color:var(--accent-text);flex:none}
+.retry-sync {gap:var(--sp-3);text-align:left;padding-block:10px}
+.retry-sync span {display:grid;gap:2px;min-width:0}
+.retry-sync strong {color:var(--text);font-weight:600}
 .dashboard .wren-hero,.training {background:radial-gradient(ellipse at 0 0,var(--accent-soft),transparent 80%),var(--surface-1);border-color:color-mix(in srgb,var(--accent) 25%,var(--border))}
 .wren-hero-top {align-items:center}
 .wren-hero .wren-say {padding:0}

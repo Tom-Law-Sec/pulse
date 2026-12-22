@@ -27,6 +27,7 @@ class WrenReceiver : BroadcastReceiver() {
     val m = WrenMsg(
       intent.getLongExtra("id", 0), intent.getStringExtra("kind") ?: "checkin",
       intent.getStringExtra("title") ?: "", intent.getStringExtra("body") ?: "",
+      conversationId = intent.getStringExtra("conversation"),
     )
     val reply = if (what == "reply") RemoteInput.getResultsFromIntent(intent)?.getCharSequence(WrenNotify.KEY_REPLY)?.toString() else null
     if (what == "reply" && reply.isNullOrBlank()) return
@@ -37,15 +38,19 @@ class WrenReceiver : BroadcastReceiver() {
         val ok = token != null &&
           JSONObject(WrenBridge.answer(WrenNotify.dataDir(ctx), token, m.id, what, reply)).optBoolean("ok")
         when {
-          // shortcut: a failed answer is not queued; the notification stays so it can be retried.
-          !ok -> WrenNotify.post(ctx, m, "(Couldn't reach Wren's hub. Try again.)")
+          // shortcut: a failed answer is not queued; the buttons stay so it can be retried.
+          !ok -> {
+            val failed = "(Couldn't reach Wren's hub. Try again.)"
+            WrenNotify.post(ctx, m, if (reply == null) failed else "Not sent: $reply\n$failed", retry = true)
+          }
           what == "reply" -> WrenNotify.post(ctx, m, reply)
           what == "snooze" -> {
             WrenNotify.cancel(ctx, m.id)
             WorkManager.getInstance(ctx).enqueue(
               OneTimeWorkRequestBuilder<WrenRepostWorker>()
                 .setInitialDelay(1, TimeUnit.HOURS)
-                .setInputData(workDataOf("id" to m.id, "kind" to m.kind, "title" to m.title, "body" to m.body))
+                .setInputData(workDataOf("id" to m.id, "kind" to m.kind, "title" to m.title, "body" to m.body,
+                  "conversation" to m.conversationId))
                 .build()
             )
           }

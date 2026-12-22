@@ -238,7 +238,11 @@ fn Schedule() -> impl IntoView {
     let nav = use_nav();
     let status = RwSignal::new(None::<pulse_types::SyncStatus>);
     crate::calendar_ui::status_resource(status);
-    let t = Memo::new(|_| today());
+    // Tracks refresh so a new day is picked up.
+    let t = Memo::new(move |_| {
+        ctx.refresh.track();
+        today()
+    });
     let events = crate::calendar_ui::events_resource(t, t);
     let health = LocalResource::new(move || {
         ctx.refresh.track();

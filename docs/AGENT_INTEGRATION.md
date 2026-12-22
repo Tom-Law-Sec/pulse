@@ -29,7 +29,7 @@ models until the owner changes it. Opening the picker only reads the policy.
 | `/access ask` | Request confirmation for server plans and tracker changes. |
 | `/access review` | Preview tracker changes and block server plans. |
 | `/access automatic` | Allow routine checks and reviewed repairs when server automation is enabled. |
-| `/access full` | Allow supported actions, bulk tracker deletes and permitted file reads without a timer. |
+| `/access full` | Allow supported actions, bulk tracker deletes and permitted file reads without a timer. Any other plan waits for the owner's tap. |
 
 Full access keeps the emergency stop, protected resources and executor checks.
 It does not grant an unrestricted shell. Wait for active turns to finish before

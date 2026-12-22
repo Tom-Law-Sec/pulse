@@ -26,6 +26,7 @@ class WrenService : Service() {
   private var worker: Thread? = null
   private val nap = Object()
   private var woken = false
+  @Volatile private var said = "Connecting…"
   private var net: ConnectivityManager.NetworkCallback? = null
 
   companion object {
@@ -70,6 +71,7 @@ class WrenService : Service() {
   }
 
   private fun status(text: String) {
+    said = text
     try {
       NotificationManagerCompat.from(this).notify(WrenNotify.ONGOING_ID, ongoing(text))
     } catch (e: SecurityException) {
@@ -79,7 +81,7 @@ class WrenService : Service() {
 
   override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
     val type = if (Build.VERSION.SDK_INT >= 34) ServiceInfo.FOREGROUND_SERVICE_TYPE_REMOTE_MESSAGING else 0
-    ServiceCompat.startForeground(this, WrenNotify.ONGOING_ID, ongoing("Connecting…"), type)
+    ServiceCompat.startForeground(this, WrenNotify.ONGOING_ID, ongoing(said), type) // the app starts it again on every launch
     if (running) return START_STICKY
     running = true
     live = this
@@ -107,6 +109,7 @@ class WrenService : Service() {
       if (r.optBoolean("ok")) {
         status("Connected")
         backoff = 5_000L
+        if (r.optBoolean("open")) continue // the stream is up; wait for messages next
         WrenNotify.deliver(this, listOf(WrenMsg.from(r.getJSONObject("msg"))))
         WrenCard.refresh(this)
         continue

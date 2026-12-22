@@ -577,7 +577,12 @@ impl Store {
                 "SELECT l.id, EXISTS (SELECT 1 FROM chat_turns t
                      WHERE t.conversation_id = ?1 AND t.entry_id > l.id AND t.deleted_at IS NULL)
                  FROM chat_log l WHERE l.conversation_id = ?1 AND l.role = 'owner'
-                   AND l.deleted_at IS NULL ORDER BY l.id DESC LIMIT 1",
+                   AND l.deleted_at IS NULL
+                   -- A command the hub handled has no turn, and must never reach Wren.
+                   AND (EXISTS (SELECT 1 FROM chat_turns t WHERE t.entry_id = l.id)
+                     OR NOT (trim(l.text) IN ('/stop', '/emergency-stop', '/access')
+                       OR trim(l.text) LIKE '/access %'))
+                 ORDER BY l.id DESC LIMIT 1",
                 [conversation],
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )

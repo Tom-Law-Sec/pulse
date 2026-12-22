@@ -14,7 +14,7 @@ use crate::conversations::{
     LogPage, LogQuery, PAGE, RunPosition, Turn, check_names, existing, log_inner, title_from,
 };
 use crate::hermes::{GONE, Hermes, LOST, RunEvent};
-use crate::{ApiError, Hub, Store, auth, err, internal};
+use crate::{ApiError, Hub, Store, auth, err, internal, still_paired};
 use axum::extract::{Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::Response;
@@ -146,6 +146,11 @@ pub(crate) async fn tell(hub: &Hub, conversation: Option<&str>, text: &str) {
             let _ = add(hub, conversation, "system", text, None);
         }
     }
+}
+
+/// A hub line in the chat that starts no turn.
+pub(crate) fn system_entry(hub: &Hub, conversation: Option<&str>, text: &str) {
+    let _ = add(hub, conversation, "system", text, None);
 }
 
 /// An error line in the chat, seen by every surface.
@@ -1077,9 +1082,19 @@ fn unprocessable(msg: &str) -> ApiError {
     err(StatusCode::UNPROCESSABLE_ENTITY, msg)
 }
 
+/// What `/v1/chat/send` handles itself; clients read it to tell what this hub knows.
+pub(crate) const COMMANDS: [&str; 3] = ["access", "stop", "emergency-stop"];
+
+/// The name when a message opens like a command: `/`, then only lowercase letters or hyphens.
+fn command(text: &str) -> Option<&str> {
+    let name = text.split_whitespace().next()?.strip_prefix('/')?;
+    let plain = name.bytes().all(|b| b.is_ascii_lowercase() || b == b'-');
+    (!name.is_empty() && plain).then_some(name)
+}
+
 pub(crate) async fn send_inner(
     hub: &Hub,
-    _who: &str, // not stored yet
+    who: &str,
     r: &SendRequest,
 ) -> Result<(StatusCode, Json<Value>), ApiError> {
     if r.file_ids.is_empty() || !r.text.is_empty() {
@@ -1097,14 +1112,40 @@ pub(crate) async fn send_inner(
         return Err(unprocessable("bad tool_hints"));
     }
     existing(&*hub.store.lock().map_err(internal)?, &r.conversation_id)?;
-    if r.text.split_whitespace().next() == Some("/access") {
-        if !r.file_ids.is_empty() || !r.tool_hints.is_empty() {
-            return Err(unprocessable("Send /access on its own."));
+    if let Some(name) = command(&r.text) {
+        let text = r.text.trim();
+        let alone = text.strip_prefix('/') == Some(name);
+        if name != "access" && !(alone && COMMANDS.contains(&name)) {
+            return Err(unprocessable(&format!(
+                "/{name} isn't a command here. To send it as a message, put a word before it."
+            )));
         }
-        let id = hub
-            .access_command(_who, r.text.trim(), &r.conversation_id)
-            .map_err(|e| unprocessable(&e))?;
-        return Ok((StatusCode::ACCEPTED, Json(json!({"id":id}))));
+        if !r.file_ids.is_empty() || !r.tool_hints.is_empty() {
+            return Err(unprocessable(&format!("Send /{name} on its own.")));
+        }
+        let conversation = &r.conversation_id;
+        let id = match name {
+            "access" => hub
+                .access_command(who, text, conversation)
+                .map_err(|e| unprocessable(&e))?,
+            _ => {
+                let said = match name {
+                    "stop" => match configured(hub)?.stop(conversation).await.map_err(refused)? {
+                        true => "Stopped.",
+                        false => "Nothing was running.",
+                    },
+                    // Only ever on: turning it off stays an explicit control elsewhere.
+                    _ => {
+                        let _ = crate::ops::stop_inner(hub, who, true)?; // on, or an error
+                        "Emergency stop is on."
+                    }
+                };
+                let s = hub.store.lock().map_err(internal)?;
+                hub.log_command(&s, conversation, text, said)
+                    .map_err(internal)?
+            }
+        };
+        return Ok((StatusCode::ACCEPTED, Json(json!({ "id": id }))));
     }
     let id = configured(hub)?.post(r).await.map_err(refused)?;
     Ok((StatusCode::ACCEPTED, Json(json!({ "id": id }))))
@@ -1132,6 +1173,9 @@ async fn regenerate_route(
     let chat = configured(&hub)?;
     if let Some(t) = &b.text {
         check(t).map_err(unprocessable)?;
+        if command(t).is_some_and(|c| COMMANDS.contains(&c)) {
+            return Err(unprocessable("Send a command as a new message."));
+        }
     }
     check_names(&[&b.model, &b.provider, &b.effort])?;
     existing(&*hub.store.lock().map_err(internal)?, &b.conversation_id)?;
@@ -1341,7 +1385,7 @@ pub(crate) async fn stream_route(
 ) -> Result<Sse<impl Stream<Item = Result<Event, Infallible>>>, ApiError> {
     auth(&hub, &h)?;
     let s = stream_inner(&hub, &q)?.take_while(move |_| {
-        let ok = auth(&hub, &h).is_ok();
+        let ok = still_paired(&hub, &h).is_ok();
         async move { ok }
     });
     Ok(Sse::new(s).keep_alive(KeepAlive::new().interval(Duration::from_secs(20))))

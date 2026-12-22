@@ -75,7 +75,7 @@ object WrenCard {
   private fun notify(ctx: Context, id: String, n: Notification) {
     try {
       NotificationManagerCompat.from(ctx).notify(tag(id), NID, n)
-      WrenNotify.refreshGroup(ctx)
+      WrenNotify.refreshGroup(ctx, latest = n.contentIntent.takeIf { n.category != Notification.CATEGORY_STATUS })
     } catch (e: SecurityException) {
       // notifications not allowed
     }
@@ -212,12 +212,17 @@ object WrenCard {
   fun refresh(ctx: Context) {
     val token = WrenNotify.token(ctx) ?: return
     val nm = ctx.getSystemService(NotificationManager::class.java)
+    val gone = mutableSetOf<String>()
     for (sbn in nm.activeNotifications) {
       val t = sbn.tag ?: continue
       if (sbn.id != NID || !t.startsWith("card:") || sbn.notification.category != Notification.CATEGORY_MESSAGE) continue
       val r = JSONObject(WrenBridge.cardState(WrenNotify.dataDir(ctx), token, t.removePrefix("card:")))
-      if (!r.optBoolean("ok")) return // offline or unpaired: try at the next contact
-      if (r.optString("state") != "pending") nm.cancel(t, NID)
+      if (!r.optBoolean("ok")) break // offline or unpaired: try at the next contact
+      if (r.optString("state") != "pending") {
+        nm.cancel(t, NID)
+        gone += t
+      }
     }
+    if (gone.isNotEmpty()) WrenNotify.refreshGroup(ctx) { it.id == NID && it.tag in gone }
   }
 }

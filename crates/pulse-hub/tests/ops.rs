@@ -517,6 +517,10 @@ async fn expiry_tick_settles_old_cards() {
             .iter()
             .any(|x| x.role == "system" && x.text == want)
     );
+    // Only logged: an expiry starts no turn. Wren reads it with ops.status.
+    assert_eq!(e.hub.store.lock().unwrap().open_turns().unwrap(), 0);
+    let s = tools::call(&e.hub, "ops.status", &json!({"plan_id": plan})).unwrap();
+    assert_eq!(s["state"], "expired");
     assert_eq!(
         e.mock.answers.lock().unwrap()[0],
         (
@@ -1752,4 +1756,273 @@ async fn access_review_stops_a_queued_automatic_plan() {
     let outcome = task.await.unwrap().unwrap();
     assert_eq!(outcome["status"], "failed", "{outcome}");
     assert!(seen.lock().unwrap().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn slash_commands_are_handled_by_the_hub() {
+    let e = env().await;
+    let client = reqwest::Client::new();
+    let send = |body: Value| {
+        client
+            .post(format!("{}/v1/chat/send", e.url))
+            .bearer_auth(&e.token)
+            .json(&body)
+            .send()
+    };
+    for (text, word) in [
+        ("/foo", "/foo"),
+        ("  /foo bar", "/foo"),
+        ("/new", "/new"),
+        ("/search taps", "/search"),
+        ("/stop now", "/stop"),
+        ("/emergency-stop off", "/emergency-stop"),
+    ] {
+        let r = send(json!({ "text": text })).await.unwrap();
+        assert_eq!(r.status(), 422, "{text}");
+        let body = r.text().await.unwrap();
+        let want =
+            format!("{word} isn't a command here. To send it as a message, put a word before it.");
+        assert!(body.contains(&want), "{text}: {body}");
+    }
+    for cmd in ["/stop", "/emergency-stop"] {
+        let r = send(json!({ "text": cmd, "tool_hints": ["web"] }));
+        assert_eq!(r.await.unwrap().status(), 422, "{cmd}");
+        let r = send(json!({ "text": cmd, "file_ids": [uuid::Uuid::now_v7().to_string()] }));
+        assert_eq!(r.await.unwrap().status(), 422, "{cmd}");
+    }
+    assert!(!e.dir.join("stop").exists() && log(&e.hub).is_empty());
+
+    let r = send(json!({ "text": "/stop" })).await.unwrap();
+    assert_eq!(r.status(), 202);
+    let id = r.json::<Value>().await.unwrap()["id"].as_i64().unwrap();
+    let l = log(&e.hub);
+    assert_eq!(
+        (l[0].id, l[0].role.as_str(), l[0].text.as_str()),
+        (id, "owner", "/stop")
+    );
+    assert_eq!(
+        (l[1].role.as_str(), l[1].text.as_str()),
+        ("system", "Nothing was running.")
+    );
+
+    // Only ever on.
+    for _ in 0..2 {
+        let r = send(json!({ "text": " /emergency-stop " })).await.unwrap();
+        assert_eq!(r.status(), 202);
+        assert!(e.dir.join("stop").exists());
+    }
+    let l = log(&e.hub);
+    assert_eq!(l.len(), 6);
+    assert_eq!(
+        (l[5].role.as_str(), l[5].text.as_str()),
+        ("system", "Emergency stop is on.")
+    );
+    assert!(e.mock.starts.lock().unwrap().is_empty(), "no model call");
+    assert_eq!(e.hub.store.lock().unwrap().open_turns().unwrap(), 0);
+
+    let v: Value = client
+        .get(format!("{}/v1/ops/access", e.url))
+        .bearer_auth(&e.token)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(v["commands"], json!(["access", "stop", "emergency-stop"]));
+    assert_eq!(v["emergency_stop"], true);
+    assert!(v["mode"].is_string() && v["description"].is_string());
+
+    // Paths are messages, not commands.
+    for text in ["/etc/hosts", "/var/log is full"] {
+        let r = send(json!({ "text": text })).await.unwrap();
+        assert_eq!(r.status(), 202, "{text}");
+    }
+    wait_for("both paths reach Wren", || {
+        e.mock.starts.lock().unwrap().len() == 2
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn bodies_are_not_read_before_the_token() {
+    let e = env().await;
+    let client = reqwest::Client::new();
+    for path in [
+        "/v1/sync/push",
+        "/v1/settings",
+        "/v1/messages/1/answer",
+        "/v1/chat/send",
+        "/v1/approvals/x/answer",
+        "/v1/ops/stop",
+    ] {
+        for token in [None, Some("wrong")] {
+            let mut r = client
+                .post(format!("{}{path}", e.url))
+                .header("content-type", "application/json")
+                .body("{not json");
+            if let Some(t) = token {
+                r = r.bearer_auth(t);
+            }
+            assert_eq!(r.send().await.unwrap().status(), 401, "{path}");
+        }
+    }
+    // Pairing has no token, so it takes only a small body.
+    let r = client
+        .post(format!("{}/v1/pair", e.url))
+        .header("content-type", "application/json")
+        .body(" ".repeat(20_000))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 413);
+}
+
+/// With nothing set, tracker edits go through without asking; the status must not say otherwise.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_default_access_text_says_what_happens() {
+    let e = env().await;
+    let status = || {
+        e.hub.access_status()["description"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+    let v = tools::call(
+        &e.hub,
+        "notes.create",
+        &json!({"title": "goes through", "body_md": ""}),
+    )
+    .unwrap();
+    assert_ne!(v["executed"], false, "{v}");
+    let text = status();
+    assert!(!text.contains("and Pulse change"), "{text}");
+    assert!(text.contains("without asking"), "{text}");
+    let send = |cmd: &str| {
+        reqwest::Client::new()
+            .post(format!("{}/v1/chat/send", e.url))
+            .bearer_auth(&e.token)
+            .json(&json!({ "text": cmd }))
+            .send()
+    };
+    assert_eq!(send("/access").await.unwrap().status(), 202);
+    let listed = log(&e.hub).pop().unwrap().text;
+    assert!(listed.starts_with(&text), "{listed}");
+    assert_eq!(send("/access ask").await.unwrap().status(), 202);
+    assert!(status().contains("and Pulse change"), "{}", status());
+}
+
+/// Full runs nothing more unasked: what is not routine waits for a tap, as in Automatic.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn full_files_a_card_for_a_plan_that_is_not_routine() {
+    let e = env_with(true).await;
+    let seen = fake_execd(&e.dir.join("execd.sock"), FINE);
+    let r = reqwest::Client::new()
+        .post(format!("{}/v1/chat/send", e.url))
+        .bearer_auth(&e.token)
+        .json(&json!({"text": "/access full"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 202);
+    let mut args = shell_args("systemctl stop jellyfin");
+    args["if_it_happens_again"] = json!("no");
+    let first = propose(&e.hub, args.clone()).unwrap();
+    assert_eq!(first["status"], "pending", "{first}");
+    let again = propose(&e.hub, args.clone()).unwrap();
+    assert_eq!(again["plan_id"], first["plan_id"]);
+    assert_eq!(log(&e.hub).iter().filter(|x| x.role == "card").count(), 1);
+    let id = first["plan_id"].as_str().unwrap();
+    assert_eq!(state(&e.hub, id), "pending");
+    // Nothing but the question about saved fixes reached the executor.
+    let rules = json!({"rules": true});
+    assert!(seen.lock().unwrap().iter().all(|q| *q == rules), "{seen:?}");
+    // Protected operations stay refused, and the stop still blocks.
+    assert!(propose(&e.hub, shell_args("cat /etc/shadow")).is_err());
+    std::fs::write(e.dir.join("stop"), "stop").unwrap();
+    assert!(propose(&e.hub, args).is_err());
+    assert_eq!(
+        post_answer(&e, id, json!({"choice": "approve"}))
+            .await
+            .status(),
+        423
+    );
+    assert!(seen.lock().unwrap().iter().all(|q| *q == rules), "{seen:?}");
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn full_returns_what_execd_wont_run_unasked_to_a_card() {
+    let e = env_with(true).await;
+    fake_execd(
+        &e.dir.join("execd.sock"),
+        r#"{"ok":false,"steps":[],"needs_owner":true,"error":"needs a tap"}"#,
+    );
+    let r = reqwest::Client::new()
+        .post(format!("{}/v1/chat/send", e.url))
+        .bearer_auth(&e.token)
+        .json(&json!({"text": "/access full"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 202);
+    let r = propose(&e.hub, shell_args("df -h")).unwrap();
+    let id = r["plan_id"].as_str().unwrap();
+    assert_eq!(state(&e.hub, id), "pending", "{r}");
+    assert_eq!(approval_notes(&e.hub), 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn status_takes_a_unique_prefix_and_helps_with_a_wrong_id() {
+    let e = env().await;
+    let file = |id: &str| {
+        let mut p: wren_ops::Plan = serde_json::from_value(json!({
+            "id": id, "host": "home-server", "summary": "s",
+            "steps": [{"action": "disk_usage"}], "risk": "low", "undo": ""
+        }))
+        .unwrap();
+        p = wren_ops::validate(&p).unwrap();
+        let s = e.hub.store.lock().unwrap();
+        s.add_approval("plan", Some(&p), None, None, "s", None)
+            .unwrap();
+    };
+    let (a, b, c) = (
+        "01890000-0000-7000-8000-000000000001",
+        "01890000-0000-7000-8000-000000000002",
+        "0189ffff-0000-7000-8000-000000000003",
+    );
+    for id in [a, b, c] {
+        file(id);
+    }
+    let status = |id: &str| tools::call(&e.hub, "ops.status", &json!({"plan_id": id}));
+    for short in ["0189ffff", "0189ffff-0000", c] {
+        assert_eq!(status(short).unwrap()["plan_id"], c, "{short}");
+    }
+    let err = status("01890000").unwrap_err();
+    assert!(
+        err.contains("more than one") && err.contains(a) && err.contains(b),
+        "{err}"
+    );
+    assert!(!err.contains(c), "{err}");
+    // Too short, unknown, and pattern characters are all just unknown.
+    for id in ["0189fff", "ffffffff", "%%%%%%%%", ""] {
+        let err = status(id).unwrap_err();
+        assert!(err.contains("no plan") && err.contains(c), "{id}: {err}");
+    }
+}
+
+/// `ping` of a dotted name is not routine, and not a mere look either: the owner gets the card.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_dotted_ping_waits_for_a_tap() {
+    let e = env_with(true).await;
+    let seen = fake_execd(&e.dir.join("execd.sock"), FINE);
+    let mut args = shell_args("ping -c 1 host.example.com");
+    args["if_it_happens_again"] = json!("no");
+    let r = propose(&e.hub, args).unwrap();
+    assert_eq!(r["status"], "pending", "{r}");
+    assert_eq!(log(&e.hub).iter().filter(|x| x.role == "card").count(), 1);
+    let rules = json!({"rules": true});
+    assert!(seen.lock().unwrap().iter().all(|q| *q == rules), "{seen:?}");
 }

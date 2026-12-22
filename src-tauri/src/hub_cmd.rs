@@ -5,9 +5,10 @@
 use crate::DbState;
 use crate::habits_cmd::with;
 use pulse_core::hub_client::{
-    HubClient, HubError, hub_pending, hub_sync, is_secret_key, parse_pairing,
+    HubClient, HubError, hub_pending, hub_queued, hub_sync, is_secret_key, parse_pairing,
 };
 use pulse_types::{HubStatus, SyncConflictEntry};
+use std::sync::atomic::{AtomicU64, Ordering};
 use tauri::{AppHandle, Manager, State};
 use tauri_plugin_scanner::{Mode, ScannerExt};
 use tauri_plugin_secrets::SecretsExt;
@@ -20,6 +21,9 @@ pub(crate) const TOKEN: &str = "hub.token";
 
 /// One hub sync at a time.
 pub(crate) static SYNC_SLOT: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// Rounds that succeeded. A caller that waited for the slot sees whether one did meanwhile.
+static SYNCED: AtomicU64 = AtomicU64::new(0);
 
 /// When `hub_tick` last synced, whether that failed, and the settings last sent.
 #[derive(Default)]
@@ -70,12 +74,21 @@ fn status(app: &AppHandle) -> Result<HubStatus, String> {
     let last_error = get(app, LAST_ERR)?;
     let db = app.state::<DbState>();
     let conflicts = with(&db, |d| d.sync_conflicts(1000))?.len() as u32;
+    let queued = match paired {
+        true => hub_queued(&db).map_err(|e| e.to_string())?,
+        false => 0,
+    };
+    let needs_pairing = [HubError::Auth, HubError::Pin]
+        .iter()
+        .any(|e| last_error.as_ref() == Some(&e.to_string()));
     Ok(HubStatus {
         paired,
         online: paired && last_error.is_none() && get(app, LAST_OK)?.is_some(),
         last_ok_at: get(app, LAST_OK)?,
         last_error,
         conflicts,
+        queued,
+        needs_pairing,
     })
 }
 
@@ -146,9 +159,16 @@ pub fn hub_unpair(app: AppHandle) -> Result<HubStatus, String> {
 }
 
 /// Syncs if paired. Returns the status either way: an offline hub is a status, not an error.
+/// Always stands for a real attempt: joins a round that is running, and starts its own if that
+/// one fails (it may have begun before the network came back).
 #[tauri::command(rename_all = "snake_case")]
 pub async fn hub_sync_now(app: AppHandle) -> Result<HubStatus, String> {
-    Ok(sync_once(&app).await?.0)
+    let before = SYNCED.load(Ordering::Acquire);
+    let slot = SYNC_SLOT.lock().await;
+    if SYNCED.load(Ordering::Acquire) != before {
+        return status(&app);
+    }
+    Ok(sync_once(&app, slot).await?.0)
 }
 
 /// Called by the UI every few seconds. Syncs right after a local change (offline changes go
@@ -179,7 +199,10 @@ pub async fn hub_tick(
     if !due {
         return Ok(None);
     }
-    let (status, pulled) = sync_once(&app).await?;
+    let Ok(slot) = SYNC_SLOT.try_lock() else {
+        return Ok(None); // a round is running; its caller reports it
+    };
+    let (status, pulled) = sync_once(&app, slot).await?;
     let ok = status.last_error.is_none();
     {
         let t = app.state::<HubTick>();
@@ -238,11 +261,12 @@ async fn push_settings(app: &AppHandle, tz: String, prefs: Vec<(String, String)>
     }
 }
 
-async fn sync_once(app: &AppHandle) -> Result<(HubStatus, u32), String> {
+/// One round, by whoever holds the slot.
+async fn sync_once(
+    app: &AppHandle,
+    _slot: tokio::sync::MutexGuard<'_, ()>,
+) -> Result<(HubStatus, u32), String> {
     let Some(c) = client(app)? else {
-        return Ok((status(app)?, 0));
-    };
-    let Ok(_slot) = SYNC_SLOT.try_lock() else {
         return Ok((status(app)?, 0));
     };
     let res = {
@@ -259,8 +283,12 @@ async fn sync_once(app: &AppHandle) -> Result<(HubStatus, u32), String> {
                 r.conflicts
             );
             pulled = r.pulled;
+            if get(app, LAST_ERR)?.is_some() {
+                let _ = crate::wren_call::<()>(app, "wake", serde_json::json!({}));
+            }
             put(app, LAST_OK, &now())?;
             put(app, LAST_ERR, "")?;
+            SYNCED.fetch_add(1, Ordering::Release);
         }
         Err(e) => {
             log::info!("hub sync failed: {e}");

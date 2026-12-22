@@ -1,6 +1,7 @@
 package dev.pulse.tracker
 
 import android.annotation.SuppressLint
+import android.app.AlertDialog
 import android.content.Intent
 import android.graphics.Color
 import android.net.Uri
@@ -26,6 +27,7 @@ import androidx.core.view.WindowInsetsCompat
  */
 class NotebookActivity : ComponentActivity() {
   private var web: WebView? = null
+  private var blocked: AlertDialog? = null
   private var pending: ValueCallback<Array<Uri>>? = null
   private val pick = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { r ->
     pending?.onReceiveValue(WebChromeClient.FileChooserParams.parseResult(r.resultCode, r.data))
@@ -53,13 +55,12 @@ class NotebookActivity : ComponentActivity() {
     }
     w.webViewClient = object : WebViewClient() {
       override fun shouldOverrideUrlLoading(view: WebView, req: WebResourceRequest): Boolean {
-        if (req.url.scheme != "https" || req.url.userInfo != null || req.url.host.isNullOrEmpty()) return true
+        val scheme = req.url.scheme
+        if ((scheme != "https" && scheme != "http") || req.url.userInfo != null || req.url.host.isNullOrEmpty()) return true
         if (sameOrigin(req.url, start)) return false
-        if (!req.isForMainFrame || !req.hasGesture()) return true
-        try {
-          startActivity(Intent(Intent.ACTION_VIEW, req.url).addCategory(Intent.CATEGORY_BROWSABLE))
-        } catch (_: Exception) {
-        }
+        if (!req.isForMainFrame) return true
+        // A tap goes to the browser; a redirect (sign-in) says what was blocked, not a stuck page.
+        if (req.hasGesture() && !req.isRedirect && scheme == "https") openOutside(req.url) else tellBlocked(req.url)
         return true
       }
     }
@@ -110,7 +111,25 @@ class NotebookActivity : ComponentActivity() {
     w.loadUrl(start.toString())
   }
 
+  private fun openOutside(url: Uri) {
+    try {
+      startActivity(Intent(Intent.ACTION_VIEW, url).addCategory(Intent.CATEGORY_BROWSABLE))
+    } catch (_: Exception) {
+    }
+  }
+
+  private fun tellBlocked(url: Uri) {
+    if (isFinishing || blocked?.isShowing == true) return
+    blocked = AlertDialog.Builder(this)
+      .setTitle("Page blocked")
+      .setMessage("The notebook tried to go to ${url.host}. Only the notebook's own address opens here.")
+      .setPositiveButton("Open in browser") { _, _ -> openOutside(url) }
+      .setNegativeButton("Cancel", null)
+      .show()
+  }
+
   override fun onDestroy() {
+    blocked?.dismiss()
     web?.destroy()
     super.onDestroy()
   }

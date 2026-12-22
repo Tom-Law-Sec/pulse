@@ -60,6 +60,10 @@ Limits: message text 1-8000 bytes (may be empty when files are sent), 10 file id
 
 Search takes the text exactly as typed, ASCII letters in either case. No operators.
 
+### Commands
+
+`POST /v1/chat/send` handles `/access`, `/stop` and `/emergency-stop` (on only) itself. They never reach the model and never queue behind a running reply. Any other text that opens with a lone `/word` is refused with 422 and says how to send it as a message; paths such as `/etc/hosts` are ordinary text. `/new` and `/search` belong to the client. `GET /v1/ops/access` and `GET /v1/ops/stop` list what the hub handles in `commands`. A client must not send `/stop` to a hub without that field, which would pass it to the model.
+
 ### Reading the log
 
 - `after=0` (or missing): the newest `limit` entries.

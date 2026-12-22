@@ -610,6 +610,15 @@ impl Store {
         st.query_map(params![run, now()], |r| r.get(0))?.collect()
     }
 
+    /// Ids of the plans that start with `prefix` (all of them if empty), newest first, at most 5.
+    pub(crate) fn plan_ids(&self, prefix: &str) -> rusqlite::Result<Vec<String>> {
+        let mut st = self.conn.prepare(
+            "SELECT id FROM approvals WHERE kind = 'plan' AND deleted_at IS NULL
+             AND substr(id, 1, length(?1)) = ?1 ORDER BY created_at DESC, id DESC LIMIT 5",
+        )?;
+        st.query_map([prefix], |r| r.get(0))?.collect()
+    }
+
     /// Pending approvals older than 24 h become `expired`; returns their ids.
     pub fn expire_approvals(
         &self,
@@ -810,8 +819,8 @@ impl Store {
         Ok(())
     }
 
-    /// When a phone last synced (pushed). Not `last_seen_at`: the message stream bumps that
-    /// every few seconds without syncing anything.
+    /// When a phone last synced (pushed). Not `last_seen_at`: any request moves that, synced or
+    /// not.
     pub fn last_sync(&self) -> rusqlite::Result<Option<String>> {
         self.conn.query_row(
             "SELECT max(s.last_push_at) FROM device_sync s JOIN devices d ON d.id = s.device_id
@@ -920,16 +929,21 @@ impl Store {
         Ok(())
     }
 
-    /// The device a token belongs to, if it isn't revoked.
-    pub fn device_for(&self, token: &str) -> rusqlite::Result<Option<String>> {
-        let id: Option<String> = self
+    /// The same, without counting it as the device being seen: for the polls of an open stream.
+    fn device_of(&self, token: &str) -> rusqlite::Result<Option<String>> {
+        self
             .conn
             .query_row(
                 "SELECT id FROM devices WHERE token_hash = ?1 AND revoked_at IS NULL AND deleted_at IS NULL",
                 [sha256_hex(token)],
                 |r| r.get(0),
             )
-            .optional()?;
+            .optional()
+    }
+
+    /// The device a token belongs to, if it isn't revoked.
+    pub fn device_for(&self, token: &str) -> rusqlite::Result<Option<String>> {
+        let id = self.device_of(token)?;
         if let Some(id) = &id {
             self.conn.execute(
                 "UPDATE devices SET last_seen_at = ?2 WHERE id = ?1",
@@ -1188,6 +1202,19 @@ fn internal<E: std::fmt::Display>(e: E) -> ApiError {
 }
 
 fn auth(hub: &Hub, h: &HeaderMap) -> Result<String, ApiError> {
+    paired(hub, h, Store::device_for)
+}
+
+/// `auth` for the polls of an open stream: a phone that has gone silent must not look present.
+fn still_paired(hub: &Hub, h: &HeaderMap) -> Result<String, ApiError> {
+    paired(hub, h, Store::device_of)
+}
+
+fn paired(
+    hub: &Hub,
+    h: &HeaderMap,
+    find: fn(&Store, &str) -> rusqlite::Result<Option<String>>,
+) -> Result<String, ApiError> {
     if h.get_all("authorization").iter().count() != 1 {
         return Err(err(StatusCode::UNAUTHORIZED, "unauthorized"));
     }
@@ -1196,10 +1223,8 @@ fn auth(hub: &Hub, h: &HeaderMap) -> Result<String, ApiError> {
         .and_then(|v| v.to_str().ok())
         .and_then(|v| v.strip_prefix("Bearer "))
         .ok_or_else(|| err(StatusCode::UNAUTHORIZED, "unauthorized"))?;
-    hub.store
-        .lock()
-        .map_err(internal)?
-        .device_for(token)
+    let s = hub.store.lock().map_err(internal)?;
+    find(&s, token)
         .map_err(internal)?
         .ok_or_else(|| err(StatusCode::UNAUTHORIZED, "unauthorized"))
 }
@@ -1377,7 +1402,7 @@ async fn stream(
                 tokio::time::sleep(Duration::from_secs(2)).await;
                 let (hub2, h2) = (hub.clone(), h.clone());
                 let got = blocking(move || {
-                    let device = auth(&hub2, &h2)?;
+                    let device = still_paired(&hub2, &h2)?;
                     let s = hub2.store.lock().map_err(internal)?;
                     if hub2.quiet_until(&s, chrono::Utc::now()).is_some() {
                         return Ok(Vec::new());
@@ -1477,30 +1502,30 @@ async fn phone_auth(
 }
 
 pub fn router(hub: Arc<Hub>) -> Router {
-    let shared = chat_routes().route_layer(axum::middleware::from_fn_with_state(
-        hub.clone(),
-        phone_auth,
-    ));
-    Router::new()
-        .merge(shared)
-        .route("/v1/pair", post(pair).layer(DefaultBodyLimit::max(2048)))
-        .route("/v1/health", get(health))
+    // Every route that takes a body sits behind the layer, so none is read without a token.
+    let authed = chat_routes()
         .route("/v1/sync/push", post(push))
-        .route("/v1/sync/pull", get(pull))
-        .route("/v1/messages", get(messages))
-        .route("/v1/messages/stream", get(stream))
         .route("/v1/messages/{id}/answer", post(answer))
         .route("/v1/settings", post(settings))
         .route("/v1/chat/send", post(chat::send_route))
+        .route("/v1/approvals/{id}/answer", post(ops::answer_route))
+        .route("/v1/ops/stop", post(ops::stop_route))
+        .route_layer(axum::middleware::from_fn_with_state(
+            hub.clone(),
+            phone_auth,
+        ));
+    Router::new()
+        .merge(authed)
+        .route("/v1/pair", post(pair).layer(DefaultBodyLimit::max(2048)))
+        .route("/v1/health", get(health))
+        .route("/v1/sync/pull", get(pull))
+        .route("/v1/messages", get(messages))
+        .route("/v1/messages/stream", get(stream))
         .route("/v1/chat/log", get(chat::log_route))
         .route("/v1/chat/stream", get(chat::stream_route))
         .route("/v1/approvals/{id}", get(ops::card_route))
-        .route("/v1/approvals/{id}/answer", post(ops::answer_route))
         .route("/v1/ops/access", get(ops::access_get_route))
-        .route(
-            "/v1/ops/stop",
-            get(ops::stop_get_route).post(ops::stop_route),
-        )
+        .route("/v1/ops/stop", get(ops::stop_get_route))
         .layer(axum::middleware::map_response(
             |mut response: axum::response::Response| async move {
                 response.headers_mut().insert(
@@ -1514,9 +1539,22 @@ pub fn router(hub: Arc<Hub>) -> Router {
         .with_state(hub)
 }
 
+/// How long a connection may take to send a request's headers, and may sit idle between requests.
+const HEADER_TIMEOUT: Duration = Duration::from_secs(15);
+
 /// Accepts TLS connections until the process ends.
 pub async fn serve(listener: tokio::net::TcpListener, tls: tokio_rustls::TlsAcceptor, app: Router) {
-    use hyper_util::rt::{TokioExecutor, TokioIo};
+    serve_with(listener, tls, app, HEADER_TIMEOUT).await
+}
+
+/// `serve` with its own header time limit. Responses (the streams) are not limited by it.
+pub async fn serve_with(
+    listener: tokio::net::TcpListener,
+    tls: tokio_rustls::TlsAcceptor,
+    app: Router,
+    headers: Duration,
+) {
+    use hyper_util::rt::{TokioExecutor, TokioIo, TokioTimer};
     let slots = Arc::new(tokio::sync::Semaphore::new(64));
     loop {
         let Ok((tcp, _)) = listener.accept().await else {
@@ -1526,6 +1564,8 @@ pub async fn serve(listener: tokio::net::TcpListener, tls: tokio_rustls::TlsAcce
         let Ok(permit) = slots.clone().try_acquire_owned() else {
             continue;
         };
+        // Best effort: without it the connection still works.
+        let _ = drop_dead_peers(&tcp);
         let (tls, app) = (tls.clone(), app.clone());
         tokio::spawn(async move {
             let _permit = permit;
@@ -1535,7 +1575,14 @@ pub async fn serve(listener: tokio::net::TcpListener, tls: tokio_rustls::TlsAcce
                 return;
             };
             let svc = hyper_util::service::TowerToHyperService::new(app);
-            let server = hyper_util::server::conn::auto::Builder::new(TokioExecutor::new());
+            // HTTP/1 only: no ALPN is offered, so clients speak it, and the version sniffing of
+            // the auto builder has no time limit.
+            let mut server =
+                hyper_util::server::conn::auto::Builder::new(TokioExecutor::new()).http1_only();
+            server
+                .http1()
+                .timer(TokioTimer::new())
+                .header_read_timeout(headers);
             // Bound idle and streaming sessions. The app reconnects streams with its cursor.
             let _ = tokio::time::timeout(
                 Duration::from_secs(1800),
@@ -1543,6 +1590,41 @@ pub async fn serve(listener: tokio::net::TcpListener, tls: tokio_rustls::TlsAcce
             )
             .await;
         });
+    }
+}
+
+/// A phone that vanished is dropped after about a minute: keepalive for a quiet connection, and on
+/// Linux a limit on unacknowledged data, which keepalive does not cover.
+fn drop_dead_peers(tcp: &tokio::net::TcpStream) -> std::io::Result<()> {
+    let s = socket2::SockRef::from(tcp);
+    let probe = socket2::TcpKeepalive::new()
+        .with_time(Duration::from_secs(30))
+        .with_interval(Duration::from_secs(10))
+        .with_retries(4);
+    s.set_tcp_keepalive(&probe)?;
+    #[cfg(target_os = "linux")]
+    s.set_tcp_user_timeout(Some(Duration::from_secs(60)))?;
+    Ok(())
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod socket_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn accepted_sockets_drop_vanished_peers() {
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let tcp = tokio::net::TcpStream::connect(l.local_addr().unwrap())
+            .await
+            .unwrap();
+        drop_dead_peers(&tcp).unwrap();
+        let s = socket2::SockRef::from(&tcp);
+        let secs = Duration::from_secs;
+        assert!(s.keepalive().unwrap());
+        assert_eq!(s.tcp_keepalive_time().unwrap(), secs(30));
+        assert_eq!(s.tcp_keepalive_interval().unwrap(), secs(10));
+        assert_eq!(s.tcp_keepalive_retries().unwrap(), 4);
+        assert_eq!(s.tcp_user_timeout().unwrap(), Some(secs(60)));
     }
 }
 

@@ -455,7 +455,11 @@ pub fn ProgramPasteScreen() -> impl IntoView {
             busy.set(false);
             match r {
                 Ok(p) => {
-                    if name.get_untracked().trim().is_empty() {
+                    // Gone if the screen was left while parsing.
+                    let Some(current) = name.try_get_untracked() else {
+                        return;
+                    };
+                    if current.trim().is_empty() {
                         name.set(p.name.clone().unwrap_or_else(|| "My program".into()));
                     }
                     parsed.set(Some(p));
@@ -672,11 +676,13 @@ fn ProgramBody(p: Program) -> impl IntoView {
         })
     };
     let pid = p.id.clone();
-    let delete = move |_| {
+    let confirm = RwSignal::new(false);
+    let delete = Callback::new(move |_| {
         let id = pid.clone();
         spawn_local(async move {
             match ipc::call::<_, ()>("program_delete", &json!({ "id": id })).await {
                 Ok(()) => {
+                    confirm.try_set(false);
                     toast(ctx, "Program deleted. Logged workouts are kept.");
                     ctx.refresh.update(|n| *n += 1);
                     nav.back();
@@ -684,7 +690,7 @@ fn ProgramBody(p: Program) -> impl IntoView {
                 Err(e) => ctx.error(e),
             }
         })
-    };
+    });
     let days3 = days.clone();
     view! {
         <div class="stack-lg">
@@ -746,8 +752,14 @@ fn ProgramBody(p: Program) -> impl IntoView {
                     </div>
                 </section>
             }).collect_view()}
-            <Button variant=Variant::Danger on_click=Callback::new(delete)>"Delete program"</Button>
+            <Button variant=Variant::Danger on_click=Callback::new(move |_| confirm.set(true))>"Delete program"</Button>
         </div>
+        <Sheet open=confirm title="Delete program?">
+            <div class="stack">
+                <p class="muted">"Logged workouts are kept. The program itself can't be brought back."</p>
+                <Button variant=Variant::Danger on_click=delete>"Delete program"</Button>
+            </div>
+        </Sheet>
     }
 }
 
@@ -802,11 +814,13 @@ fn workout_body(
     let wid_add = wid.clone();
     let wid_notes = wid.clone();
     let wid_del = wid.clone();
-    let delete = move |_| {
+    let confirm = RwSignal::new(false);
+    let delete = Callback::new(move |_| {
         let id = wid_del.clone();
         spawn_local(async move {
             match ipc::call::<_, ()>("workout_delete", &json!({ "id": id })).await {
                 Ok(()) => {
+                    confirm.try_set(false);
                     toast(ctx, "Workout deleted");
                     ctx.refresh.update(|n| *n += 1);
                     nav.back();
@@ -814,7 +828,7 @@ fn workout_body(
                 Err(e) => ctx.error(e),
             }
         })
-    };
+    });
     let started = s
         .started_at
         .parse::<chrono::DateTime<chrono::Utc>>()
@@ -882,8 +896,14 @@ fn workout_body(
                 <Button icon=icondata::LuFlag on_click=Callback::new(move |_| finish_open.set(true))>"Finish workout"</Button>
             })}
             <crate::notes_ui::EntityNotes kind=pulse_types::EntityKind::Workout id=wid_notes/>
-            <Button variant=Variant::Danger on_click=Callback::new(delete)>"Delete workout"</Button>
+            <Button variant=Variant::Danger on_click=Callback::new(move |_| confirm.set(true))>"Delete workout"</Button>
         </div>
+        <Sheet open=confirm title="Delete workout?">
+            <div class="stack">
+                <p class="muted">"Its logged sets are deleted and can't be brought back."</p>
+                <Button variant=Variant::Danger on_click=delete>"Delete workout"</Button>
+            </div>
+        </Sheet>
         <FinishSheet open=finish_open workout_id=s.id initial=feel cardio=cardio/>
     }
 }

@@ -74,7 +74,11 @@ async fn owner_token_allowed() {
     assert_eq!(r.status(), 200);
     assert_eq!(
         r.json::<Value>().await.unwrap(),
-        json!({"on": false, "access": hub.access_status()})
+        json!({
+            "on": false,
+            "access": hub.access_status(),
+            "commands": ["access", "stop", "emergency-stop"]
+        })
     );
     // Second call is served from the cache.
     assert_eq!(get_stop(&url, Some(OWNER_TOKEN)).await.status(), 200);
@@ -236,4 +240,20 @@ async fn access_vela_owner_only_and_shared_with_pulse() {
         pulse_hub::tools::call(&hub, "access.status", &json!({})).unwrap()["mode"],
         "review"
     );
+}
+
+#[tokio::test]
+async fn bodies_are_not_read_before_the_session() {
+    let (auth, _) = owui().await;
+    let (url, _hub) = vela(&auth).await;
+    for path in ["/v1/chat/send", "/v1/approvals/x/answer", "/v1/ops/stop"] {
+        let r = reqwest::Client::new()
+            .post(format!("{url}{path}"))
+            .header("content-type", "application/json")
+            .body("{not json")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r.status(), 401, "{path}");
+    }
 }

@@ -22,7 +22,7 @@ android {
     defaultConfig {
         manifestPlaceholders["usesCleartextTraffic"] = "false"
         applicationId = if (pulsePreview) "dev.pulse.tracker.preview" else "dev.pulse.tracker"
-        manifestPlaceholders["pulseLabel"] = if (pulsePreview) "Pulse Preview" else "@string/app_name"
+        manifestPlaceholders["pulseLabel"] = "@string/app_name"
         minSdk = 24
         targetSdk = 37
         versionCode = tauriProperties.getProperty("tauri.android.versionCode", "1").toInt()

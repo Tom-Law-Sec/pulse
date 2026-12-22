@@ -413,7 +413,7 @@ const DATA: [(&str, &str); 5] = [
     ),
     (
         "wger exercise data",
-        "Creative Commons, licence per exercise; shown on each exercise's page.",
+        "CC BY-SA 3.0 or 4.0 (creativecommons.org/licenses/by-sa/4.0) or CC0; licence and author on each exercise's page. Changed for Pulse: formatting removed, duplicates merged with free-exercise-db.",
     ),
     (
         "Open Food Facts",

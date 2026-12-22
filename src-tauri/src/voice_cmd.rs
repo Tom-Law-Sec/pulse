@@ -186,7 +186,7 @@ async fn hear(
     let client = hub(app)?;
     match tokio::time::timeout(REACH, client.health()).await {
         Ok(Ok(_)) => {}
-        Ok(Err(e)) if !matches!(e, HubError::Offline) => return Err(e.to_string()),
+        Ok(Err(e)) if !e.unreachable() => return Err(e.to_string()),
         _ if hands_free => {
             return Err("Hands-free needs your server, and it can't be reached.".into());
         }
@@ -200,7 +200,7 @@ async fn hear(
         let _ = on_event.send(VoiceEvent::Transcribing);
         let text = client.voice_stt("audio/wav", wav(&ear.take())).await;
         let text = text.map_err(|e| match e {
-            HubError::Offline => {
+            e if e.unreachable() => {
                 "Your server stopped answering, so that recording is lost. Try again.".into()
             }
             e => e.to_string(),
@@ -360,7 +360,7 @@ async fn say(app: &AppHandle, client: &HubClient, parts: &[String]) -> Result<()
         let sound = match audio {
             Ok((_, b)) => BASE64_STANDARD.encode(b),
             // No hub, or no voice there: the phone's own voice says the rest.
-            Err(HubError::Offline | HubError::Said(500.., _)) => {
+            Err(HubError::Offline | HubError::Down | HubError::Slow | HubError::Said(500.., _)) => {
                 for part in &parts[i..] {
                     play(app, "say", json!({ "text": part })).await?;
                 }

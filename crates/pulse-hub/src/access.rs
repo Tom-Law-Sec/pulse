@@ -41,9 +41,18 @@ impl Mode {
                 "Automatic • Run routine checks and reviewed repairs. Ask about other changes."
             }
             Self::Full => {
-                "Full access • Run supported operations and read permitted files without a reading timer. Protected operations, secrets and unrestricted root commands stay outside this grant."
+                "Full access • Run supported operations and read permitted files without a reading timer. Anything else waits for your tap. Protected operations and secrets stay refused."
             }
         }
+    }
+}
+/// With no mode set, `Ask` leaves ordinary tracker edits alone (see `explicit_ask`): say so.
+fn describe(mode: Mode, explicit_ask: bool) -> &'static str {
+    match mode {
+        Mode::Ask if !explicit_ask => {
+            "Ask • Confirm each server plan. Ordinary changes to Pulse data go through without asking; /access ask confirms those too."
+        }
+        _ => mode.explanation(),
     }
 }
 impl Hub {
@@ -73,7 +82,7 @@ impl Hub {
     }
     pub fn access_status(&self) -> Value {
         let mode = self.access_mode();
-        json!({"mode":mode.name(),"description":mode.explanation(),"scope":"all Wren chats","emergency_stop":self.stop_flag.exists(),"server_automation_enabled":self.auto_approve})
+        json!({"mode":mode.name(),"description":describe(mode, self.explicit_ask()),"scope":"all Wren chats","emergency_stop":self.stop_flag.exists(),"server_automation_enabled":self.auto_approve})
     }
     pub(crate) fn access_command(
         &self,
@@ -87,12 +96,13 @@ impl Hub {
             .map_err(|_| "Permission store unavailable")?;
         let current = self.configured_mode(&s);
         let cmd = text.split_whitespace().collect::<Vec<_>>();
+        let explicit = s.kv(KEY).ok().flatten().as_deref() == Some("ask");
         let mut mode = current;
         let mut change = false;
         let message = match cmd.as_slice() {
             ["/access"] => format!(
                 "{}\nApplies to all Wren chats until changed.\n\n/access ask · Confirm actions\n/access review · Preview only\n/access automatic · Routine actions\n/access full · Supported operations and extended file access\n\nOnly the owner can change access. A change does not cancel work already running.",
-                current.explanation()
+                describe(current, explicit)
             ),
             ["/access", v] if Mode::parse(v).is_some() => {
                 mode = Mode::parse(v).unwrap();
@@ -143,15 +153,26 @@ impl Hub {
             .map_err(|e| e.to_string())?;
         }
         tx.commit().map_err(|e| e.to_string())?;
+        self.log_command(&s, conversation, text, &msg)
+    }
+
+    /// Logs a command the hub handled itself: the owner's line and the answer. Returns the former.
+    pub(crate) fn log_command(
+        &self,
+        s: &Store,
+        conversation: &str,
+        text: &str,
+        reply: &str,
+    ) -> Result<i64, String> {
         let id = s
             .log_add_in(conversation, "owner", text, None, None, true)
             .map_err(|e| e.to_string())?;
         let reply = s
-            .log_add_in(conversation, "system", &msg, None, None, true)
+            .log_add_in(conversation, "system", reply, None, None, true)
             .map_err(|e| e.to_string())?;
         if let Some(chat) = self.chat.get() {
             for entry in [id, reply] {
-                crate::chat::rebroadcast(&s, &chat.live, entry).map_err(|e| e.to_string())?;
+                crate::chat::rebroadcast(s, &chat.live, entry).map_err(|e| e.to_string())?;
             }
         }
         Ok(id)

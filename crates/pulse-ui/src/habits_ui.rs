@@ -857,13 +857,19 @@ pub fn HabitEditScreen(id: Option<String>) -> impl IntoView {
         })
     };
     let id_save = id.clone();
+    let busy = RwSignal::new(false);
     let save = Callback::new(move |_| {
+        // Enter submits the form even while the button is disabled.
+        if busy.get_untracked() {
+            return;
+        }
         let input = match build() {
             Ok(i) => i,
             Err(e) => return error.set(Some(e)),
         };
         error.set(None);
         let id = id_save.clone();
+        busy.set(true);
         spawn_local(async move {
             let res = match &id {
                 Some(id) => {
@@ -872,6 +878,7 @@ pub fn HabitEditScreen(id: Option<String>) -> impl IntoView {
                 }
                 None => ipc::call::<_, Habit>("create_habit", &json!({ "input": input })).await,
             };
+            busy.try_set(false);
             match res {
                 Ok(h) => {
                     ctx.refresh.update(|v| *v += 1);
@@ -986,7 +993,7 @@ pub fn HabitEditScreen(id: Option<String>) -> impl IntoView {
                         })}
                     </div>
                 </section>
-                <Button on_click=save>{save_label}</Button>
+                <Button busy=busy.into() on_click=save>{save_label}</Button>
             </form>
         </Show>
     }

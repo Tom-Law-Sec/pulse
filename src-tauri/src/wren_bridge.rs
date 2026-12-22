@@ -29,7 +29,7 @@ fn err(e: HubError) -> Value {
     let kind = match e {
         HubError::Auth => "auth",
         HubError::Pin => "pin",
-        HubError::Offline => "offline",
+        HubError::Offline | HubError::Down | HubError::Slow => "offline",
         HubError::Http(_) | HubError::Invalid(_) | HubError::Said(..) | HubError::Conflict(_) => {
             "hub"
         }
@@ -43,7 +43,9 @@ pub fn paired(dir: &str) -> bool {
     peek_setting(&db, URL).is_some() && peek_setting(&db, FP).is_some()
 }
 
-/// Blocks until Wren's next message, opening the stream if needed. `{"ok":true,"msg":{…}}`, or
+/// Opens the stream if there is none and says so at once with `{"ok":true,"open":true}`: only
+/// then is the phone known to be connected. Otherwise blocks until Wren's next message:
+/// `{"ok":true,"msg":{…}}`, or
 /// `{"ok":false,"err":"auth|pin|offline|hub|stopped"}` after which Kotlin backs off (or stops,
 /// for auth).
 pub fn listen(dir: &str, token: &str, after: i64) -> String {
@@ -53,7 +55,12 @@ pub fn listen(dir: &str, token: &str, after: i64) -> String {
             Some(s) => s,
             None => match client(dir, token) {
                 Ok(c) => match c.stream(after).await {
-                    Ok(s) => s,
+                    Ok(s) => {
+                        if let Ok(mut slot) = STREAM.lock() {
+                            *slot = Some(s);
+                        }
+                        return json!({ "ok": true, "open": true });
+                    }
                     Err(e) => return err(e),
                 },
                 Err(e) => return err(e),

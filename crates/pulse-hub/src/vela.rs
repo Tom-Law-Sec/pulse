@@ -151,29 +151,29 @@ async fn shared_auth(
 }
 
 pub fn router(hub: Arc<Hub>, auth: Arc<VelaAuth>) -> Router {
+    // Routes with a body sit behind the layer, so nothing is read before the session is checked.
     let shared = chat_routes()
+        .route("/v1/chat/send", post(send))
+        .route("/v1/approvals/{id}/answer", post(answer))
+        .route("/v1/ops/stop", post(stop))
         .route_layer(axum::middleware::from_fn_with_state(
             auth.clone(),
             shared_auth,
         ))
         .with_state(hub.clone());
     Router::new()
-        .route("/v1/chat/send", post(send))
         .route("/v1/chat/log", get(log))
         .route("/v1/chat/stream", get(stream))
-        .route("/v1/approvals/{id}/answer", post(answer))
-        .route("/v1/ops/stop", get(stop_get).post(stop))
+        .route("/v1/ops/stop", get(stop_get))
         .with_state((hub, auth))
         .merge(shared)
         .layer(DefaultBodyLimit::max(1 << 20))
 }
 
 async fn send(
-    State((hub, a)): State<S>,
-    h: HeaderMap,
+    State(hub): State<Arc<Hub>>,
     Json(b): Json<pulse_types::SendRequest>,
 ) -> Result<(StatusCode, Json<serde_json::Value>), ApiError> {
-    authed(&a, &h).await?;
     chat::send_inner(&hub, WHO, &b).await
 }
 
@@ -206,21 +206,17 @@ async fn stream(
 }
 
 async fn answer(
-    State((hub, a)): State<S>,
-    h: HeaderMap,
+    State(hub): State<Arc<Hub>>,
     Path(id): Path<String>,
     Json(b): Json<AnswerBody>,
 ) -> Result<Json<pulse_types::ApprovalCard>, ApiError> {
-    authed(&a, &h).await?;
     ops::answer_inner(&hub, WHO, &id, b).await
 }
 
 async fn stop(
-    State((hub, a)): State<S>,
-    h: HeaderMap,
+    State(hub): State<Arc<Hub>>,
     Json(b): Json<StopBody>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    authed(&a, &h).await?;
     ops::stop_inner(&hub, WHO, b.on)
 }
 
@@ -229,7 +225,9 @@ async fn stop_get(
     h: HeaderMap,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     authed(&a, &h).await?;
-    Ok(Json(
-        serde_json::json!({ "on": hub.stop_flag.exists(), "access": hub.access_status() }),
-    ))
+    Ok(Json(serde_json::json!({
+        "on": hub.stop_flag.exists(),
+        "access": hub.access_status(),
+        "commands": chat::COMMANDS,
+    })))
 }

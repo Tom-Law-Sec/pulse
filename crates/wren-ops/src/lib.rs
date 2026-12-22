@@ -471,9 +471,22 @@ pub fn argv(s: &Step) -> Vec<String> {
         ]
         .into(),
         Step::DiskUsage => ["df", "-h"].map(String::from).into(),
-        Step::Shell { command } => ["/bin/sh", "-c", command].map(String::from).into(),
+        Step::Shell { command } => {
+            vec!["/bin/sh".into(), "-c".into(), whole_logs(command)]
+        }
     };
     v
+}
+
+/// Containers log to stderr too, which a pipe skips: `docker logs web | grep error` would find
+/// nothing and print the rest unfiltered. Only for a pipeline that is read-only as it stands.
+fn whole_logs(command: &str) -> String {
+    match command.split_once('|') {
+        Some((logs, rest)) if logs.starts_with("docker logs ") && read_only_shell(command) => {
+            format!("{} 2>&1 |{rest}", logs.trim_end())
+        }
+        _ => command.into(),
+    }
 }
 
 /// True when every step of a plan is routine: read-only (execd wants the owner's reading permission
@@ -1079,7 +1092,7 @@ fn filter_ok(text: &str) -> bool {
     operands == usize::from(t[0] == "grep" && !pattern)
 }
 
-/// `ping` with a bounded count and wait to one plain host name or address.
+/// `ping` with a bounded count and wait to one address, `localhost` or a name without a dot.
 fn ping_ok(a: &[&str]) -> bool {
     let small = |v: Option<&&str>| v.is_some_and(|v| matches!(*v, "1" | "2" | "3" | "4" | "5"));
     let (mut count, mut hosts) = (false, 0);
@@ -1098,6 +1111,8 @@ fn ping_ok(a: &[&str]) -> bool {
                     && h.as_bytes()[0].is_ascii_alphanumeric()
                     && h.bytes()
                         .all(|b| b.is_ascii_alphanumeric() || b".-:".contains(&b))
+                    // A dotted name is a DNS question someone outside can read.
+                    && (h.parse::<std::net::IpAddr>().is_ok() || !h.contains(['.', ':']))
             }
         };
         if !ok {
@@ -1236,6 +1251,27 @@ mod tests {
     }
 
     #[test]
+    fn piped_container_logs_include_stderr() {
+        let run = |c: &str| argv(&Step::Shell { command: c.into() })[2].clone();
+        for (typed, runs) in [
+            (
+                "docker logs --tail 50 web | grep -i error",
+                "docker logs --tail 50 web 2>&1 | grep -i error",
+            ),
+            (
+                "docker logs web|grep error | wc -l",
+                "docker logs web 2>&1 |grep error | wc -l",
+            ),
+            ("docker logs --tail 50 web", "docker logs --tail 50 web"),
+            ("docker ps | grep web", "docker ps | grep web"),
+            // Not a routine command: it runs exactly as the owner saw it.
+            ("docker logs web | sh", "docker logs web | sh"),
+        ] {
+            assert_eq!(run(typed), runs);
+        }
+    }
+
+    #[test]
     fn read_only_shell_refuses_file_reads_and_secrets() {
         for c in [
             "du --files0-from=/etc/shadow",
@@ -1301,6 +1337,8 @@ mod tests {
             "ss -tlnp | sort | uniq -c",
             "ping -c 3 -W 2 100.64.0.30",
             "ping -c 1 media-host",
+            "ping -c 1 localhost",
+            "ping -c 1 fe80::1",
             "netbird status",
         ] {
             assert!(read_only_shell(c), "{c}");
@@ -1352,6 +1390,12 @@ mod tests {
             "ping -c 3 a b",
             "ping -c 3 -I eth0 a",
             "ping -c",
+            // A dotted name is a DNS question someone outside can read: it needs a tap.
+            "ping -c 1 secret.example.com",
+            "ping -c 1 media-host.example.net",
+            "ping -c 1 host.",
+            "ping -c 1 300.1.1.1",
+            "ping -c 1 a:b",
             "netbird",
             "netbird status -d",
             "netbird status --json",

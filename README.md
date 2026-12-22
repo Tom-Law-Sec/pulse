@@ -4,12 +4,14 @@ Pulse is a local-first Android app for daily planning, habits, workouts, nutriti
 
 **[Download Pulse 0.1.7 for Android ARM64](https://github.com/Tom-Law-Sec/pulse/releases/download/v0.1.7/Pulse-0.1.7-arm64.apk)** · [Checksum and release notes](https://github.com/Tom-Law-Sec/pulse/releases/tag/v0.1.7)
 
+**Pre-release: [Pulse 0.1.9](https://github.com/Tom-Law-Sec/pulse/releases/tag/v0.1.9)** has clearer sync errors, a sync that recovers by itself and many fixes. It updates Pulse Preview 0.1.8. It does not update 0.1.7, which is a separate app with its own data: both can be installed, and both are called Pulse. New versions continue from 0.1.9.
+
 ## Set up a private server
 
 Start with the [Linux setup guide](docs/SELF_HOSTING.md) for prerequisites. Use a regular account with systemd, Python 3, current stable Rust and build tools. Connect both devices to a private VPN using addresses in 100.64.0.0/10. Keep TCP 8870 off the public internet.
 
 ```sh
-git clone --branch v0.1.7 --depth 1 https://github.com/Tom-Law-Sec/pulse.git
+git clone --branch v0.1.9 --depth 1 https://github.com/Tom-Law-Sec/pulse.git
 cd pulse
 python3 scripts/pulse-server check
 python3 scripts/pulse-server install
@@ -30,7 +32,7 @@ Sync works without AI. Add optional cloud chat using your own API account. Repla
 
 In Wren, tap **+ → Model for this chat**. The selected provider receives your message and up to 12 recent text entries from the same chat and model. API usage may cost money.
 
-[Provider setup and privacy](docs/SELF_HOSTING.md#optional-chat) · [Local Hermes](docs/AGENT_INTEGRATION.md) · [Security](SECURITY.md)
+[Provider setup and privacy](docs/SELF_HOSTING.md#optional-chat) · [Licences and distribution](docs/DISTRIBUTION.md) · [Local Hermes](docs/AGENT_INTEGRATION.md) · [Security](SECURITY.md)
 
 ## Development
 

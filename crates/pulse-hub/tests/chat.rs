@@ -21,6 +21,7 @@ struct Mock {
     fixture: bool,
     stall: bool,
     starts: Mutex<Vec<Value>>,
+    stops: std::sync::atomic::AtomicUsize,
 }
 
 async fn start_run(State(m): State<Arc<Mock>>, Json(b): Json<Value>) -> Json<Value> {
@@ -73,10 +74,18 @@ async fn mock_with(fixture: bool, stall: bool) -> (String, Arc<Mock>) {
         fixture,
         stall,
         starts: Mutex::new(Vec::new()),
+        stops: Default::default(),
     });
     let app = Router::new()
         .route("/v1/runs", post(start_run))
         .route("/v1/runs/{id}/events", get(events))
+        .route(
+            "/v1/runs/{id}/stop",
+            post(|State(m): State<Arc<Mock>>| async move {
+                m.stops.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                Json(json!({}))
+            }),
+        )
         .route(
             "/v1/runs/{id}",
             get(|| async { axum::http::StatusCode::BAD_GATEWAY }),
@@ -115,6 +124,7 @@ fn hermes(dir: &std::path::Path, base: &str) -> Hermes {
 }
 
 struct Env {
+    dir: PathBuf,
     hub: Arc<Hub>,
     url: String,
     token: String,
@@ -136,7 +146,12 @@ async fn env_with(base: &str, queue: usize) -> Env {
         let code = s.new_pair_code().unwrap();
         s.redeem(&code, "Test phone").unwrap().unwrap().1
     };
-    Env { hub, url, token }
+    Env {
+        dir,
+        hub,
+        url,
+        token,
+    }
 }
 
 fn log(hub: &Hub) -> Vec<ChatEntry> {
@@ -741,4 +756,87 @@ async fn a_prompt_without_an_id_stops_the_run_with_an_error() {
     assert!(of(&l, "error")[0].text.contains("without an id"));
     assert!(of(&l, "card").is_empty());
     assert_eq!(*stops.lock().unwrap(), vec!["run_1"]);
+}
+
+#[tokio::test]
+async fn chat_stream_leaves_last_seen_alone_and_ends_on_revoke() {
+    const OLD: &str = "2000-01-01T00:00:00.000Z";
+    let (base, _m) = mock(false).await;
+    let e = env(&base).await;
+    let device = || e.hub.store.lock().unwrap().devices().unwrap().remove(0);
+    let mut r = reqwest::Client::new()
+        .get(format!("{}/v1/chat/stream", e.url))
+        .bearer_auth(&e.token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 200);
+    rusqlite::Connection::open(e.dir.join("devices.db"))
+        .unwrap()
+        .execute("UPDATE devices SET last_seen_at = ?1", [OLD])
+        .unwrap();
+    let chat = e.hub.chat.get().unwrap();
+    chat.inject("disk is filling up").await;
+    let got = tokio::time::timeout(Duration::from_secs(10), r.chunk()).await;
+    assert!(got.unwrap().unwrap().is_some());
+    assert_eq!(device().last_seen_at.as_deref(), Some(OLD));
+    let id = device().id;
+    assert!(e.hub.store.lock().unwrap().revoke(&id).unwrap());
+    chat.inject("again").await;
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while let Ok(Some(_)) = r.chunk().await {}
+    })
+    .await
+    .expect("a revoked device's stream ends");
+}
+
+#[tokio::test]
+async fn stop_command_stops_the_reply_without_queueing_or_reaching_wren() {
+    let (base, m) = mock_with(false, true).await;
+    let e = env_with(&base, 1).await;
+    assert_eq!(send(&e, "one").await.status(), 202);
+    wait(&e.hub, |l| of(l, "card").len() == 1).await; // the worker holds turn one
+    assert_eq!(send(&e, "two").await.status(), 202);
+    assert_eq!(send(&e, "three").await.status(), 503, "queue full");
+
+    assert_eq!(send(&e, "/stop").await.status(), 202);
+    let l = log(&e.hub);
+    let last: Vec<_> = l[l.len() - 2..]
+        .iter()
+        .map(|x| (x.role.as_str(), x.text.as_str()))
+        .collect();
+    assert_eq!(last, [("owner", "/stop"), ("system", "Stopped.")]);
+    assert_eq!(m.stops.load(std::sync::atomic::Ordering::SeqCst), 1);
+    assert_eq!(m.starts.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn regenerate_never_sends_a_command_to_wren() {
+    let (base, m) = mock(false).await;
+    let e = env(&base).await;
+    let first = send(&e, "one").await.json::<Value>().await.unwrap()["id"]
+        .as_i64()
+        .unwrap();
+    wait(&e.hub, |l| of(l, "wren").iter().any(|w| w.done)).await;
+    assert_eq!(send(&e, "/stop").await.status(), 202);
+    let regenerate = |body: Value| {
+        reqwest::Client::new()
+            .post(format!("{}/v1/chat/regenerate", e.url))
+            .bearer_auth(&e.token)
+            .json(&body)
+            .send()
+    };
+    let r = regenerate(json!({"conversation_id": "main", "text": "/stop"}));
+    assert_eq!(r.await.unwrap().status(), 422);
+    let r = regenerate(json!({"conversation_id": "main"}))
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 202);
+    assert_eq!(r.json::<Value>().await.unwrap()["id"], first);
+    wait(&e.hub, |_| m.starts.lock().unwrap().len() == 2).await;
+    let input = m.starts.lock().unwrap()[1]["input"].to_string();
+    assert!(
+        input.contains("one") && !input.contains("/stop\""),
+        "{input}"
+    );
 }

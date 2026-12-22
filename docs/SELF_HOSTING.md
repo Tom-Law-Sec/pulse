@@ -16,7 +16,7 @@ Connect Android and the server to the same private VPN, such as NetBird or Tails
 ## Install
 
 ```sh
-git clone --branch v0.1.7 --depth 1 https://github.com/Tom-Law-Sec/pulse.git
+git clone --branch v0.1.9 --depth 1 https://github.com/Tom-Law-Sec/pulse.git
 cd pulse
 python3 scripts/pulse-server check
 python3 scripts/pulse-server install
@@ -40,7 +40,7 @@ In a private terminal run `~/.local/bin/pulse-server pair`. The QR code and past
 
 In **Settings → Wren hub**, scan the QR within ten minutes or paste the entire pairing line. Tap **Sync now** and check the last successful sync. Run `~/.local/bin/pulse-server devices` to confirm registration. Only pair your own phones. All paired devices share the same data and administrative access.
 
-To block a lost phone, run `~/.local/bin/pulse-server revoke DEVICE_ID`. Revocation prevents new authenticated requests. It does not erase the phone or guarantee immediate disconnection of an already open stream. Restart the user service to close current streams.
+To block a lost phone, run `~/.local/bin/pulse-server revoke DEVICE_ID`. Revocation prevents new authenticated requests and ends the phone's open streams within seconds. It does not erase the phone.
 
 ## Optional chat
 
@@ -60,7 +60,7 @@ For local models, use a separately managed Hermes gateway with the runs API on l
 
 ## Operations
 
-- Check service health with `systemctl --user status pulse-server`. For connection issues, check the VPN on both devices, port policy, service status and clock. If the IP changed, reinstall with the new IP and pair again.
+- Check service health with `systemctl --user status pulse-server`. Pulse says what failed. **No answer from your server** usually means the VPN is off on the phone. **Wren's hub isn't running on it** means the server is reachable and the service is down. Changes made meanwhile stay on the phone and are sent once it reconnects. Pair again only if Pulse asks you to. Otherwise check the VPN on both devices, port policy, service status and clock. If the IP changed, reinstall with the new IP and pair again.
 - If the code expires, generate another. If the phone warns about the certificate, verify the server identity before pairing again.
 - If the model picker is empty, check `pulse-server status`, reopen the chat and confirm the provider has access to that model. A provider HTTP error does not trigger a fallback.
 - Back up the entire private data directory while the service is stopped. Encrypt the backup. Keep provider keys separately. SQLite files hold personal records. Losing the TLS identity requires pairing again.

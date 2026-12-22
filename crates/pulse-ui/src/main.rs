@@ -264,6 +264,62 @@ fn open_from_notifications(nav: Nav) {
     }
 }
 
+/// Refreshes what is on screen when the app comes back or the date changes. Only on a section's
+/// root screen with no sheet open and no half-typed text in focus: a refresh rebuilds forms, and
+/// other screens load afresh when opened anyway.
+fn refresh_on_return(ctx: Ctx, nav: Nav) {
+    let today = || chrono::Local::now().date_naive();
+    let visible =
+        || js_sys::Reflect::get(&document(), &"hidden".into()).is_ok_and(|h| !h.is_truthy());
+    let day = StoredValue::new(today());
+    let stale = StoredValue::new(false);
+    let run = move || {
+        if stale.get_value() && !has_draft() && untrack(|| nav.at_section_root()) {
+            stale.set_value(false);
+            ctx.refresh.update(|n| *n += 1);
+        }
+    };
+    window_event_listener_untyped("visibilitychange", move |_| {
+        if visible() {
+            stale.set_value(true);
+            run();
+        }
+    });
+    // No event fires at midnight with the app open, and a skipped refresh is retried here.
+    let check = move || {
+        if visible() {
+            if day.get_value() != today() {
+                day.set_value(today());
+                stale.set_value(true);
+            }
+            run();
+        }
+    };
+    if let Ok(h) = set_interval_with_handle(check, std::time::Duration::from_secs(60)) {
+        on_cleanup(move || h.clear());
+    }
+}
+
+/// An open sheet, or typed text in the focused field (focus alone outlives the keyboard).
+fn has_draft() -> bool {
+    if document().query_selector(".sheet").ok().flatten().is_some() {
+        return true;
+    }
+    document().active_element().is_some_and(|e| {
+        let prop = |name: &str| {
+            js_sys::Reflect::get(&e, &name.into())
+                .ok()
+                .and_then(|v| v.as_string())
+                .unwrap_or_default()
+        };
+        match e.tag_name().as_str() {
+            "TEXTAREA" => !prop("value").is_empty(),
+            "INPUT" => prop("type") != "checkbox" && !prop("value").is_empty(),
+            _ => false,
+        }
+    })
+}
+
 #[component]
 fn App() -> impl IntoView {
     let nav = Nav::install();
@@ -271,6 +327,7 @@ fn App() -> impl IntoView {
     let hub = hub_ui::Hub::install(ctx);
     chat::Chat::install(hub, ctx);
     open_from_notifications(nav);
+    refresh_on_return(ctx, nav);
     workouts_ui::gb_auto_install(ctx);
     let drawer = RwSignal::new(false);
     install_swipe(drawer);
@@ -278,7 +335,10 @@ fn App() -> impl IntoView {
     // Sync the calendar once on app open (no-op without an account).
     calendar_ui::sync_now(ctx, None);
     let title = move || match screen.get() {
-        Screen::Today => chrono::Local::now().format("%A %-d %B").to_string(),
+        Screen::Today => {
+            ctx.refresh.track();
+            chrono::Local::now().format("%A %-d %B").to_string()
+        }
         Screen::Settings => "Settings".to_string(),
         Screen::Developer => "Developer".to_string(),
         Screen::WrenSprites => "Wren animations".to_string(),

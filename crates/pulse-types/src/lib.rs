@@ -1410,6 +1410,12 @@ pub struct HubStatus {
     pub last_ok_at: Option<String>,
     pub last_error: Option<String>,
     pub conflicts: u32,
+    /// Items changed on this phone that the hub hasn't had yet.
+    #[serde(default)]
+    pub queued: u32,
+    /// The last error can only be fixed by pairing again.
+    #[serde(default)]
+    pub needs_pairing: bool,
 }
 
 /// A message from Wren to the phone (W4 transport). `kind` picks the notification channel:

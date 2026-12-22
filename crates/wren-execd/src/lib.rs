@@ -1217,6 +1217,12 @@ fn run_plan(
     let left = || deadline.saturating_duration_since(Instant::now());
     let mut steps = vec![];
     let mut fine = true;
+    // A plan that changes nothing. After a repair a stopped unit is a failed check instead.
+    let looks = p.steps.iter().all(|s| match s {
+        Step::Shell { command } => wren_ops::read_only_shell(command),
+        Step::Logs { .. } | Step::DiskUsage | Step::InspectContainer { .. } => true,
+        s => s.reads(),
+    });
     let fail = |steps: Vec<Value>, e: &str| json!({ "ok": false, "steps": steps, "error": e });
     for s in &p.steps {
         if stopped(cfg) {
@@ -1294,9 +1300,11 @@ fn run_plan(
             && !out.timed_out
             && out.output.trim().is_empty()
         {
-            (out.exit, out.output) = (Some(0), "(no match)".into());
+            out.output = "(no match)".into();
         }
-        let good = out.exit == Some(0) && !out.timed_out;
+        let good = !out.timed_out
+            && (out.exit == Some(0)
+                || matches!(s, Step::Shell { command } if answered(command, &out, looks)));
         steps.push(step_result(s, &out));
         fine &= good;
         // Looking changes nothing, so one look that fails (the status of a stopped unit does) must
@@ -1306,6 +1314,47 @@ fn run_plan(
         }
     }
     json!({ "ok": fine, "steps": steps })
+}
+
+/// A read-only command whose exit code is the answer, not a failure: `systemctl status` or
+/// `is-active` of a stopped unit (3) in a plan that only looks, and a `grep` that matched nothing
+/// (1; `-c` prints 0).
+fn answered(command: &str, out: &Run, looks: bool) -> bool {
+    if !wren_ops::read_only_shell(command) {
+        return false;
+    }
+    let mut words = command.split_whitespace();
+    match out.exit {
+        // In a pipe the exit code is the filter's.
+        Some(3) => {
+            looks
+                && words.next() == Some("systemctl")
+                && matches!(words.next(), Some("status" | "is-active"))
+                && !command.contains('|')
+        }
+        Some(1) => {
+            wren_ops::ends_in_grep(command) && matches!(out.output.trim(), "0" | "(no match)")
+        }
+        _ => false,
+    }
+}
+
+/// Output that repeats what programs wrote or were started with, where a secret can turn up. Tables
+/// such as `docker ps` are left alone: hiding a part of a row would lose the container's state.
+fn free_text(s: &Step) -> bool {
+    match s {
+        Step::Logs { .. } => true,
+        Step::Shell { command } => {
+            let mut words = command.split_whitespace();
+            matches!(
+                (words.next(), words.next()),
+                (Some("journalctl" | "ps"), _)
+                    | (Some("docker"), Some("logs"))
+                    | (Some("systemctl"), Some("status"))
+            )
+        }
+        _ => false,
+    }
 }
 
 fn step_result(s: &Step, out: &Run) -> Value {
@@ -1359,6 +1408,15 @@ pub fn handle_with(req: &str, cfg: &Config, r: &dyn Runner) -> String {
         }
     };
     let mut reply = run_plan(&q.approval_id, &q.plan, strict, cfg, r, deadline);
+    // Nobody sees an automatic run's output before the model does.
+    if q.auto {
+        let done = reply["steps"].as_array_mut().into_iter().flatten();
+        for (v, _) in done.zip(&q.plan.steps).filter(|(_, s)| free_text(s)) {
+            if let Some(out) = v["output"].as_str() {
+                v["output"] = json!(wren_ops::redact(out));
+            }
+        }
+    }
     reply["proto"] = json!(wren_ops::PROTO);
     let ok = reply["ok"] == true;
     let exits: Vec<Value> = reply["steps"]
@@ -2953,7 +3011,8 @@ mod tests {
     #[test]
     fn a_failed_look_does_not_stop_the_next() {
         let c = cfg("looks");
-        let r = fake(|a| exit(if a[2].contains("status") { 3 } else { 0 }, "x"));
+        // 4: no such unit. (3, a stopped one, is an answer rather than a failure.)
+        let r = fake(|a| exit(if a[2].contains("status") { 4 } else { 0 }, "x"));
         let looks = || vec![shell("systemctl status x"), shell("df -h")];
         let v = go(&c, &r, Host::HomeServer, looks(), "k1", true);
         assert_eq!(
@@ -3045,6 +3104,121 @@ mod tests {
                 lines: 1,
             };
             assert_eq!(run(s, id), "[hidden]");
+        }
+    }
+
+    #[test]
+    fn automatic_output_is_redacted_and_the_owners_is_not() {
+        let c = cfg("redact");
+        let r = fake(|_| exit(0, "up 3 days\nDB_PASSWORD=hunter2"));
+        let step = || vec![shell("ps aux"), shell("docker logs web")];
+        let v = go(&c, &r, Host::HomeServer, step(), "e1", true);
+        for s in v["steps"].as_array().unwrap() {
+            assert_eq!(s["output"], "up 3 days\nDB_PASSWORD=[hidden]", "{v}");
+        }
+        let v = go(&c, &r, Host::HomeServer, step(), "e2", false);
+        assert_eq!(
+            v["steps"][0]["output"], "up 3 days\nDB_PASSWORD=hunter2",
+            "{v}"
+        );
+    }
+
+    #[test]
+    fn automatic_ping_of_a_dotted_name_needs_the_owner() {
+        let c = cfg("ping");
+        let r = fake(|_| exit(0, "ok"));
+        let ping = || vec![shell("ping -c 1 a1b2.leak.example.com")];
+        let v = go(&c, &r, Host::HomeServer, ping(), "p1", true);
+        assert_eq!(v["needs_owner"], true, "{v}");
+        assert!(r.calls.borrow().is_empty());
+        assert_eq!(
+            go(&c, &r, Host::HomeServer, ping(), "p2", false)["ok"],
+            true
+        );
+        let v = go(
+            &c,
+            &r,
+            Host::HomeServer,
+            vec![shell("ping -c 1 10.0.0.1")],
+            "p3",
+            true,
+        );
+        assert_eq!(v["ok"], true, "{v}");
+    }
+
+    /// A container called "token-…" must stay visible to the monitor, state and all.
+    #[test]
+    fn automatic_tables_are_not_cut() {
+        let row = "a1 img:1 \"run\" 2 days ago Restarting (1) 0.0.0.0:80->80/tcp token-refresher";
+        let r = fake(move |_| exit(0, row));
+        let v = go(
+            &cfg("tables"),
+            &r,
+            Host::HomeServer,
+            vec![shell("docker ps -a")],
+            "t1",
+            true,
+        );
+        assert_eq!(v["steps"][0]["output"], row, "{v}");
+    }
+
+    #[test]
+    fn a_unit_still_down_after_a_repair_fails_the_plan() {
+        let c = cfg("repair-check");
+        let r = fake(|a| {
+            exit(
+                if a.iter().any(|x| x.contains("is-active")) {
+                    3
+                } else {
+                    0
+                },
+                "x",
+            )
+        });
+        let check = || shell("systemctl is-active jellyfin");
+        let steps = vec![shell("systemctl daemon-reload"), check()];
+        let v = go(&c, &r, Host::HomeServer, steps, "r1", false);
+        assert_eq!(v["ok"], false, "{v}");
+        let v = go(&c, &r, Host::HomeServer, vec![check()], "r2", false);
+        assert_eq!(v["ok"], true, "{v}");
+    }
+
+    #[test]
+    fn an_informative_exit_code_is_not_a_failure() {
+        let c = cfg("informative");
+        let run = |cmd: &str, code: i32, out: &str, id: &str| {
+            let out = out.to_string();
+            let r = fake(move |_| exit(code, &out));
+            go(&c, &r, Host::HomeServer, vec![shell(cmd)], id, false)
+        };
+        for (i, (cmd, code, out)) in [
+            ("systemctl status jellyfin", 3, "inactive (dead)"),
+            ("systemctl is-active jellyfin", 3, "inactive"),
+            ("docker ps | grep seerr", 1, ""),
+            ("docker ps | grep -c seerr", 1, "0"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let v = run(cmd, code, out, &format!("y{i}"));
+            assert_eq!(v["ok"], true, "{cmd}: {v}");
+            assert_eq!(v["steps"][0]["exit"], code, "{cmd}: {v}");
+        }
+        for (i, (cmd, code, out)) in [
+            ("systemctl status jellyfin", 4, "not found"),
+            ("systemctl is-enabled jellyfin", 3, ""),
+            ("systemctl restart jellyfin", 3, ""),
+            ("systemctl status jellyfin | head", 3, ""),
+            ("docker ps | grep seerr", 2, ""),
+            ("docker ps | grep seerr", 1, "cannot connect"),
+            ("df -h", 1, ""),
+            ("rm x | grep y", 1, ""),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let v = run(cmd, code, out, &format!("n{i}"));
+            assert_eq!(v["ok"], false, "{cmd}: {v}");
         }
     }
 }

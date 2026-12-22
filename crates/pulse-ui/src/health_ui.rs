@@ -30,6 +30,11 @@ fn today() -> NaiveDate {
     Local::now().date_naive()
 }
 
+/// Which day to keep for the next visit. Today is kept as "no selection", so it follows the date.
+fn remembered(day: NaiveDate, today: NaiveDate) -> Option<NaiveDate> {
+    (day != today).then_some(day)
+}
+
 fn num(s: &str) -> Option<f64> {
     s.trim()
         .replace(',', ".")
@@ -100,7 +105,14 @@ pub fn HealthScreen() -> impl IntoView {
     let ctx = use_ctx();
     let nav = use_nav();
     let day = RwSignal::new(DAY.with(|d| d.get()).unwrap_or_else(today));
-    Effect::new(move || DAY.with(|d| d.set(Some(day.get()))));
+    Effect::new(move || DAY.with(|d| d.set(remembered(day.get(), today()))));
+    // Left open past midnight while showing today: move on with it.
+    Effect::new(move || {
+        ctx.refresh.track();
+        if DAY.with(|d| d.get()).is_none() && day.get_untracked() != today() {
+            day.set(today());
+        }
+    });
     let data = LocalResource::new(move || {
         ctx.refresh.track();
         let date = day.get();
@@ -755,7 +767,11 @@ fn PortionSheet(
             a
         })
     };
+    let busy = RwSignal::new(false);
     let add = move |_| {
+        if busy.get_untracked() {
+            return;
+        }
         let (Some(f), Some(g)) = (food.get_untracked(), grams()) else {
             return ctx.error("Enter an amount.".into());
         };
@@ -765,8 +781,11 @@ fn PortionSheet(
             food_id: f.id.clone(),
             grams: g,
         };
+        busy.set(true);
         spawn_local(async move {
-            match ipc::call::<_, String>("meal_add", &json!({ "input": input })).await {
+            let r = ipc::call::<_, String>("meal_add", &json!({ "input": input })).await;
+            busy.try_set(false);
+            match r {
                 Ok(_) => {
                     open.set(false);
                     ctx.refresh.update(|n| *n += 1);
@@ -807,7 +826,7 @@ fn PortionSheet(
                                 None => "Enter an amount".into(),
                             }
                         }}</p>
-                        <Button on_click=Callback::new(add)>"Add"</Button>
+                        <Button busy=busy.into() on_click=Callback::new(add)>"Add"</Button>
                     </div>
                 }
             })}
@@ -826,7 +845,11 @@ fn CustomFoodSheet(
     let brand = RwSignal::new(String::new());
     let fields: [RwSignal<String>; 7] = std::array::from_fn(|_| RwSignal::new(String::new()));
     let [kcal, protein, carbs, sugar, fat, salt, serving] = fields;
+    let busy = RwSignal::new(false);
     let save = move |_| {
+        if busy.get_untracked() {
+            return;
+        }
         let data = FoodData {
             barcode: Some(barcode.get_untracked().trim().to_string()).filter(|b| !b.is_empty()),
             name: name.get_untracked(),
@@ -841,8 +864,11 @@ fn CustomFoodSheet(
             },
             serving_g: num(&serving.get_untracked()),
         };
+        busy.set(true);
         spawn_local(async move {
-            match ipc::call::<_, Food>("food_create_custom", &json!({ "data": data })).await {
+            let r = ipc::call::<_, Food>("food_create_custom", &json!({ "data": data })).await;
+            busy.try_set(false);
+            match r {
                 Ok(f) => {
                     open.set(false);
                     name.set(String::new());
@@ -872,8 +898,21 @@ fn CustomFoodSheet(
                     <TextField label="Salt (g)" value=salt inputmode="decimal"/>
                 </div>
                 <TextField label="Serving size (g, optional)" value=serving inputmode="decimal"/>
-                <Button on_click=Callback::new(save)>"Save food"</Button>
+                <Button busy=busy.into() on_click=Callback::new(save)>"Save food"</Button>
             </div>
         </Sheet>
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn today_is_not_remembered_as_a_fixed_date() {
+        let today = NaiveDate::from_ymd_opt(2026, 3, 2).expect("date");
+        assert_eq!(remembered(today, today), None);
+        let earlier = today - Duration::days(1);
+        assert_eq!(remembered(earlier, today), Some(earlier));
     }
 }

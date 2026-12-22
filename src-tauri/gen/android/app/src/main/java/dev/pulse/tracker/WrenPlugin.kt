@@ -118,6 +118,13 @@ class WrenPlugin(private val activity: Activity) : Plugin(activity) {
     invoke.resolve()
   }
 
+  /** The hub answered the app again: the message stream needn't sit out its wait. */
+  @Command
+  fun wake(invoke: Invoke) {
+    WrenService.wake()
+    invoke.resolve()
+  }
+
   @Command
   fun stop(invoke: Invoke) {
     WrenWork.cancel(activity)

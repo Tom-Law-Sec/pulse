@@ -23,8 +23,15 @@ const PULLED: &str = "sync.pulled";
 
 #[derive(Debug, thiserror::Error, PartialEq)]
 pub enum HubError {
-    #[error("Wren's hub can't be reached.")]
+    /// No answer at all: no route, a timeout or a broken link.
+    #[error("No answer from your server. Check that NetBird is connected on this phone.")]
     Offline,
+    /// The server answered that nothing listens on the hub's port.
+    #[error("Your server is up, but Wren's hub isn't running on it.")]
+    Down,
+    /// Connected, but the answer didn't come in time.
+    #[error("Your server took too long to answer. Pulse will try again.")]
+    Slow,
     #[error("This phone is no longer paired with the hub. Pair it again.")]
     Auth,
     #[error("The hub's certificate doesn't match the one from pairing. Nothing was sent.")]
@@ -39,6 +46,18 @@ pub enum HubError {
     /// Someone answered this card first; this is the card as it is now.
     #[error("That was already answered.")]
     Conflict(Box<ApprovalCard>),
+}
+
+impl HubError {
+    /// The hub wasn't reached, so trying again later can help.
+    pub fn unreachable(&self) -> bool {
+        matches!(self, HubError::Offline | HubError::Down | HubError::Slow)
+    }
+
+    /// Only pairing again helps.
+    pub fn needs_pairing(&self) -> bool {
+        matches!(self, HubError::Auth | HubError::Pin)
+    }
 }
 
 impl From<Error> for HubError {
@@ -341,9 +360,21 @@ async fn refused(status: u16, res: reqwest::Response) -> HubError {
     }
 }
 
+fn is_refused(e: &(dyn std::error::Error + 'static)) -> bool {
+    e.downcast_ref::<std::io::Error>()
+        .is_some_and(|io| io.kind() == std::io::ErrorKind::ConnectionRefused)
+        || e.source().is_some_and(is_refused)
+}
+
 fn classify(e: reqwest::Error) -> HubError {
     if is_pin(&e) {
         return HubError::Pin;
+    }
+    if is_refused(&e) {
+        return HubError::Down;
+    }
+    if e.is_timeout() && !e.is_connect() {
+        return HubError::Slow;
     }
     if let Some(s) = e.status() {
         return HubError::Http(s.as_u16());
@@ -399,7 +430,14 @@ impl HubClient {
         };
         let res = req.send().await.map_err(classify)?;
         match res.status().as_u16() {
-            200 => res.json().await.map_err(|_| HubError::Offline),
+            200 => {
+                let body = res.bytes().await.map_err(classify)?;
+                serde_json::from_slice(&body).map_err(|_| {
+                    HubError::Invalid(
+                        "The hub's answer couldn't be read. Update Pulse or the hub.".into(),
+                    )
+                })
+            }
             401 | 403 => Err(HubError::Auth),
             s => Err(HubError::Http(s)),
         }
@@ -774,6 +812,22 @@ pub fn hub_pending(db: &Mutex<Db>) -> Result<bool, HubError> {
     with(db, |d| Ok(d.sync_head()? > cursor(d, PUSHED)?))
 }
 
+/// How many items wait to be sent to the hub.
+pub fn hub_queued(db: &Mutex<Db>) -> Result<u32, HubError> {
+    with(db, |d| {
+        let hub = d.sync_state(HUB_DB)?.unwrap_or_default();
+        let (mut since, mut n) = (cursor(d, PUSHED)?, 0);
+        loop {
+            let b = d.sync_changes(since, &hub, PAGE)?;
+            n += b.rows.len() as u32;
+            since = b.upto;
+            if !b.more {
+                return Ok(n);
+            }
+        }
+    })
+}
+
 #[derive(Debug, Default, Clone, PartialEq)]
 pub struct HubSyncReport {
     pub pushed: u32,
@@ -849,6 +903,26 @@ mod tests {
     async fn a_stream_that_never_starts_gives_up() {
         let r = within(Duration::from_millis(20), std::future::pending::<()>()).await;
         assert!(matches!(r, Err(HubError::Offline)));
+    }
+
+    #[tokio::test]
+    async fn a_slow_server_and_a_missing_hub_are_told_apart() {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap(); // accepts, never answers
+        let url = format!("http://{}/", l.local_addr().unwrap());
+        let get = async || {
+            // As in `HubClient::new`: connecting has its own, shorter limit.
+            let c = reqwest::Client::builder()
+                .no_proxy()
+                .connect_timeout(Duration::from_millis(300))
+                .timeout(Duration::from_millis(900))
+                .build()
+                .unwrap();
+            classify(c.get(&url).send().await.unwrap_err())
+        };
+        assert_eq!(get().await, HubError::Slow);
+        drop(l);
+        // Windows retries a refused connection for longer than the limit for connecting.
+        assert!(matches!(get().await, HubError::Down | HubError::Offline));
     }
 
     #[test]

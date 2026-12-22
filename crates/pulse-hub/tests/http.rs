@@ -1,7 +1,7 @@
 //! End to end over real TLS on 127.0.0.1: pairing, token auth, pinning, sync both ways, revoke,
 //! and a hub reset. The phone side is pulse-core's real client.
 
-use pulse_core::hub_client::{HubClient, HubError, fingerprint, hub_sync};
+use pulse_core::hub_client::{HubClient, HubError, fingerprint, hub_queued, hub_sync};
 use pulse_core::{Db, Source};
 use pulse_hub::{Hub, Paths, Store, load_or_make_cert, router, serve, tls_acceptor};
 use pulse_types::{NoteFilter, NoteInput};
@@ -112,6 +112,70 @@ async fn pair_then_sync_both_ways() {
     // Nothing new: a second round moves nothing.
     let rep = hub_sync(&phone, &c).await.unwrap();
     assert_eq!((rep.pushed, rep.pulled), (0, 0));
+}
+
+/// A change made while the hub is away waits in the file, outlives the app's process, and lands
+/// once, also when the hub's reply to the first push was lost.
+#[tokio::test(flavor = "multi_thread")]
+async fn offline_changes_survive_a_restart_and_land_once() {
+    let r = start(Paths {
+        dir: tmp("offline"),
+    })
+    .await;
+    let (_, c) = paired(&r).await;
+    let file = tmp("offline-phone").join("pulse.db");
+    let phone = Mutex::new(Db::open(&file).unwrap());
+    hub_sync(&phone, &c).await.unwrap();
+    assert_eq!(hub_queued(&phone).unwrap(), 0);
+
+    // Nothing listens there any more: the server is up, the hub is not.
+    let gone = {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        format!("https://{}/", l.local_addr().unwrap())
+    };
+    let gone = HubClient::new(&gone, &r.fp, None).unwrap();
+    for t in ["One", "Two"] {
+        phone
+            .lock()
+            .unwrap()
+            .create_note(&note(t), Source::Ui)
+            .unwrap();
+        assert_eq!(hub_sync(&phone, &gone).await, Err(HubError::Down));
+    }
+    assert_eq!(hub_queued(&phone).unwrap(), 2);
+    drop(phone); // the app was killed
+
+    // The push arrives but its reply doesn't: the phone still counts it as waiting.
+    let phone = Mutex::new(Db::open(&file).unwrap());
+    assert_eq!(hub_queued(&phone).unwrap(), 2);
+    let copy = tmp("offline-copy").join("pulse.db");
+    std::fs::copy(&file, &copy).unwrap();
+    let lost = Mutex::new(Db::open(&copy).unwrap());
+    hub_sync(&lost, &c).await.unwrap();
+
+    for _ in 0..2 {
+        hub_sync(&phone, &c).await.unwrap();
+        assert_eq!(hub_queued(&phone).unwrap(), 0);
+    }
+    assert_eq!(titles(&r.hub.db.lock().unwrap()), ["One", "Two"]);
+    assert_eq!(titles(&phone.lock().unwrap()), ["One", "Two"]);
+}
+
+/// A hub that answers nonsense is not "offline": the owner is told what to do instead.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_unreadable_answer_is_not_called_offline() {
+    let paths = Paths {
+        dir: tmp("nonsense"),
+    };
+    let (cert, key) = load_or_make_cert(&paths).unwrap();
+    let fp = fingerprint(&cert);
+    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("https://{}/", l.local_addr().unwrap());
+    let app = axum::Router::new().route("/v1/health", axum::routing::get(|| async { "<html>" }));
+    tokio::spawn(serve(l, tls_acceptor(cert, key).unwrap(), app));
+    let e = HubClient::new(&url, &fp, None).unwrap().health().await;
+    assert!(matches!(&e, Err(HubError::Invalid(_))), "{e:?}");
+    assert!(!e.unwrap_err().unreachable());
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -403,4 +467,100 @@ async fn quiet_hours_hold_messages() {
         after.iter().any(|m| m.id == id),
         "kept for after the window"
     );
+}
+
+/// The stream's polls are not the phone being there: only real requests count.
+#[tokio::test(flavor = "multi_thread")]
+async fn stream_polls_leave_last_seen_alone() {
+    const OLD: &str = "2000-01-01T00:00:00.000Z";
+    let r = start(Paths { dir: tmp("seen") }).await;
+    let (_, c) = paired(&r).await;
+    let seen = || {
+        let s = r.hub.store.lock().unwrap();
+        s.devices().unwrap().remove(0).last_seen_at
+    };
+    let mut s = c.stream(0).await.unwrap();
+    rusqlite::Connection::open(r.paths.store())
+        .unwrap()
+        .execute("UPDATE devices SET last_seen_at = ?1", [OLD])
+        .unwrap();
+    r.hub
+        .store
+        .lock()
+        .unwrap()
+        .add_message("checkin", "Still there?", "")
+        .unwrap();
+    // It arrives through a poll.
+    tokio::time::timeout(std::time::Duration::from_secs(10), s.next())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(seen().as_deref(), Some(OLD));
+    c.messages(0).await.unwrap();
+    assert_ne!(seen().as_deref(), Some(OLD));
+}
+
+/// A connection that sends no request must not be held open; a stream is not one.
+#[tokio::test(flavor = "multi_thread")]
+async fn silent_connections_are_closed_and_streams_are_not() {
+    use std::time::Duration;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio_rustls::rustls;
+    let paths = Paths { dir: tmp("idle") };
+    let (cert, key) = load_or_make_cert(&paths).unwrap();
+    let fp = fingerprint(&cert);
+    let hub = Arc::new(
+        Hub::new(
+            Db::open_in_memory().unwrap(),
+            Store::open(&paths.store()).unwrap(),
+        )
+        .unwrap(),
+    );
+    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = l.local_addr().unwrap();
+    tokio::spawn(pulse_hub::serve_with(
+        l,
+        tls_acceptor(cert.clone(), key).unwrap(),
+        router(hub.clone()),
+        Duration::from_secs(1),
+    ));
+    let r = Running {
+        url: format!("https://{addr}/"),
+        fp,
+        hub,
+        paths,
+    };
+    let mut roots = rustls::RootCertStore::empty();
+    roots.add(cert.into()).unwrap();
+    #[allow(deprecated)] // the same provider as `tls_acceptor`
+    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let cfg = rustls::ClientConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+    let tls = tokio_rustls::TlsConnector::from(Arc::new(cfg));
+    for sent in ["", "GET /v1/health HTTP/1.1\r\nHost: x\r\n"] {
+        let tcp = tokio::net::TcpStream::connect(addr).await.unwrap();
+        let name = "pulse-hub".try_into().unwrap();
+        let mut s = tls.connect(name, tcp).await.unwrap();
+        s.write_all(sent.as_bytes()).await.unwrap();
+        s.flush().await.unwrap();
+        let mut out = Vec::new();
+        tokio::time::timeout(Duration::from_secs(5), s.read_to_end(&mut out))
+            .await
+            .unwrap_or_else(|_| panic!("still open after {sent:?}"))
+            .ok();
+    }
+    let (_, c) = paired(&r).await;
+    let mut s = c.stream(0).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(2500)).await;
+    r.hub
+        .store
+        .lock()
+        .unwrap()
+        .add_message("checkin", "Still open", "")
+        .unwrap();
+    let m = tokio::time::timeout(Duration::from_secs(10), s.next()).await;
+    assert_eq!(m.unwrap().unwrap().title, "Still open");
 }

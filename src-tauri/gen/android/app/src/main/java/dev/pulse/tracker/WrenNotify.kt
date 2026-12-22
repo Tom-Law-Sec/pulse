@@ -9,6 +9,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
+import android.service.notification.StatusBarNotification
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.app.Person
@@ -136,13 +137,14 @@ object WrenNotify {
   private fun action(ctx: Context, m: WrenMsg, what: String, n: Int, mutable: Boolean = false): PendingIntent {
     val i = Intent(ctx, WrenReceiver::class.java).setAction("dev.pulse.tracker.WREN_$what")
       .putExtra("id", m.id).putExtra("kind", m.kind).putExtra("title", m.title).putExtra("body", m.body)
+      .putExtra("conversation", m.conversationId)
     val flags = PendingIntent.FLAG_UPDATE_CURRENT or
       if (mutable && Build.VERSION.SDK_INT >= 31) PendingIntent.FLAG_MUTABLE else PendingIntent.FLAG_IMMUTABLE
     return PendingIntent.getBroadcast(ctx, (m.id * 10 + n).toInt(), i, flags)
   }
 
-  /** Shows [m] as a message from Wren; [reply] adds your answer below it. */
-  fun post(ctx: Context, m: WrenMsg, reply: String?) {
+  /** Shows [m] as a message from Wren; [reply] adds your answer below it, [retry] keeps the buttons. */
+  fun post(ctx: Context, m: WrenMsg, reply: String?, retry: Boolean = false) {
     if (Build.VERSION.SDK_INT >= 33 &&
       ContextCompat.checkSelfPermission(ctx, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
     ) return
@@ -174,7 +176,7 @@ object WrenNotify {
       .setAutoCancel(true)
       .setOnlyAlertOnce(reply != null)
     // An approval is answered only on its card in the chat: no buttons here, Reply included.
-    if (reply == null && !approval) {
+    if ((reply == null || retry) && !approval) {
       // Android shows at most three buttons: a check-in asks "did you?", a reminder can wait.
       b.addAction(0, "Done", action(ctx, m, "done", 1))
       if (m.kind == "reminder") b.addAction(0, "Snooze 1h", action(ctx, m, "snooze", 3))
@@ -183,23 +185,36 @@ object WrenNotify {
           .addRemoteInput(input).setAllowGeneratedReplies(false).build())
     }
     NotificationManagerCompat.from(ctx).notify(m.id.toInt(), b.build())
-    refreshGroup(ctx)
+    refreshGroup(ctx, latest = open)
   }
 
   const val GROUP = "wren.inbox"
   private const val SUMMARY = -59
 
+  /**
+   * Keeps the group summary in step. Cancels are queued, so callers name what they just cancelled
+   * ([gone]); [latest] is the tap of a message just posted, which may not be listed yet.
+   */
   @SuppressLint("MissingPermission")
-  fun refreshGroup(ctx: Context) {
+  fun refreshGroup(ctx: Context, latest: PendingIntent? = null, gone: (StatusBarNotification) -> Boolean = { false }) {
     val nm = ctx.getSystemService(NotificationManager::class.java)
-    val children = nm.activeNotifications.filter { it.notification.group == GROUP && it.id != SUMMARY }
-    if (children.size < 2) {
+    val active = nm.activeNotifications.filterNot(gone)
+    val children = active.filter { it.notification.group == GROUP && it.id != SUMMARY }
+    // Cancelling a summary also cancels its children, so it stays while any child is left.
+    if (children.isEmpty()) {
       nm.cancel(SUMMARY)
       return
     }
-    val start = ctx.packageManager.getLaunchIntentForPackage(ctx.packageName) ?: return
-    val tap = PendingIntent.getActivity(ctx, SUMMARY, start.putExtra(EXTRA_OPEN, "chat"),
-        PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+    if (children.size < 2 && active.none { it.id == SUMMARY }) return
+    // A tap opens the newest message's conversation; status lines are not messages.
+    val tap = latest
+      ?: children.filter { it.notification.category != NotificationCompat.CATEGORY_STATUS }
+        .maxByOrNull { it.postTime }?.notification?.contentIntent
+      ?: ctx.packageManager.getLaunchIntentForPackage(ctx.packageName)?.let {
+        PendingIntent.getActivity(ctx, SUMMARY, it.putExtra(EXTRA_OPEN, "chat"),
+          PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+      }
+      ?: return
     nm.notify(SUMMARY, NotificationCompat.Builder(ctx, CH_CHECKINS)
       .setSmallIcon(R.drawable.ic_wren).setContentTitle("Wren")
       .setContentText("Open conversations").setGroup(GROUP).setGroupSummary(true)
@@ -209,6 +224,6 @@ object WrenNotify {
 
   fun cancel(ctx: Context, id: Long) {
     NotificationManagerCompat.from(ctx).cancel(id.toInt())
-    refreshGroup(ctx)
+    refreshGroup(ctx) { it.tag == null && it.id == id.toInt() }
   }
 }

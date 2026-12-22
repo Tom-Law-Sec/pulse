@@ -12,9 +12,9 @@ use pulse_types::{HubStatus, SyncConflictEntry};
 use serde_json::json;
 use std::time::Duration;
 
-/// App-wide hub status.
+/// App-wide hub status, and whether a sync the owner can see is running.
 #[derive(Clone, Copy)]
-pub struct Hub(pub RwSignal<Option<HubStatus>>, Ctx);
+pub struct Hub(pub RwSignal<Option<HubStatus>>, Ctx, pub RwSignal<bool>);
 
 impl Hub {
     /// Syncs on start, within ~3 s of a local edit, and every 10 s to pull Wren's writes,
@@ -22,10 +22,16 @@ impl Hub {
     /// shortcut: nothing syncs while the app is closed; add a WorkManager job if Wren needs
     /// edits made offline-then-backgrounded sooner than the next app open.
     pub fn install(ctx: Ctx) -> Hub {
-        let h = Hub(RwSignal::new(None), ctx);
+        let h = Hub(RwSignal::new(None), ctx, RwSignal::new(false));
         provide_context(h);
         h.sync();
         window_event_listener_untyped("online", move |_| h.sync());
+        window_event_listener_untyped("visibilitychange", move |_| {
+            // Not `sync`: that refreshes every view, also one with a half-filled form.
+            if !document().hidden() {
+                h.tick();
+            }
+        });
         if let Ok(handle) = set_interval_with_handle(move || h.tick(), Duration::from_secs(3)) {
             on_cleanup(move || handle.clear());
         }
@@ -50,14 +56,24 @@ impl Hub {
         });
     }
 
+    /// One real attempt; does nothing while one is running.
     pub fn sync(self) {
+        if self.2.get_untracked() {
+            return;
+        }
+        self.2.set(true);
         spawn_local(async move {
-            if let Ok(s) = ipc::call0::<HubStatus>("hub_sync_now").await {
-                let pulled = s.paired && s.last_error.is_none();
-                self.0.set(Some(s));
-                if pulled {
-                    self.1.refresh.update(|n| *n += 1);
+            let r = ipc::call0::<HubStatus>("hub_sync_now").await;
+            self.2.set(false);
+            match r {
+                Ok(s) => {
+                    let pulled = s.paired && s.last_error.is_none();
+                    self.0.set(Some(s));
+                    if pulled {
+                        self.1.refresh.update(|n| *n += 1);
+                    }
                 }
+                Err(e) => self.1.error(e),
             }
         });
     }
@@ -91,14 +107,39 @@ pub(crate) fn last_synced(s: &HubStatus) -> String {
         .map_or("never".to_string(), when_local)
 }
 
-/// "Wren offline · last synced 14:05". Shown only when paired and the last sync failed.
+/// "Last synced 14:05 · 3 changes waiting".
+fn sync_note(s: &HubStatus) -> String {
+    let waiting = match s.queued {
+        0 => String::new(),
+        1 => " · 1 change waiting".into(),
+        n => format!(" · {n} changes waiting"),
+    };
+    format!("Last synced {}{waiting}", last_synced(s))
+}
+
+/// What went wrong and the one thing to do about it. Shown only when paired and the last sync failed.
 #[component]
 pub fn HubBanner() -> impl IntoView {
     let hub = use_hub();
+    let nav = crate::nav::use_nav();
     move || {
         let s = hub.0.get()?;
-        (s.paired && s.last_error.is_some()).then(|| {
-            view! { <button class="retry-sync" on:click=move |_| hub.sync()><span>{format!("Last synced {}", last_synced(&s))}</span><b>"Retry sync"</b></button> }
+        let e = s.last_error.clone().filter(|_| s.paired)?;
+        let pair = s.needs_pairing;
+        let act = move |_| match pair {
+            true => nav.push(crate::nav::Screen::Hub),
+            false => hub.sync(),
+        };
+        let label = move || match (pair, hub.2.get()) {
+            (true, _) => "Pair again",
+            (_, true) => "Syncing…",
+            _ => "Retry sync",
+        };
+        Some(view! {
+            <button class="retry-sync" aria-busy=move || hub.2.get().to_string() on:click=act>
+                <span role="status"><strong>{e}</strong><small>{sync_note(&s)}</small></span>
+                <b>{label}</b>
+            </button>
         })
     }
 }
@@ -181,16 +222,18 @@ pub fn HubScreen() -> impl IntoView {
                     let state = match &s.last_error {
                         None if s.last_ok_at.is_some() => "Connected".to_string(),
                         None => "Not synced yet".to_string(),
-                        Some(e) => format!("Offline: {e}"),
+                        Some(e) => e.clone(),
                     };
                     view! {
                         <div class="list">
                             <ListRow title="Status".into() trailing=state/>
                             <ListRow title="Last synced".into() trailing=last_synced(&s)/>
+                            <ListRow title="Waiting to be sent".into() trailing=s.queued.to_string()
+                                subtitle="Kept on this phone until the hub has them".into()/>
                             <ListRow title="Sync conflicts".into() trailing=s.conflicts.to_string()
                                 subtitle="Rows changed on both sides; the newer change was kept".into()/>
                         </div>
-                        <Button busy=busy.into() on_click=Callback::new(move |_| hub.sync())>"Sync now"</Button>
+                        <Button busy=hub.2.into() on_click=Callback::new(move |_| hub.sync())>"Sync now"</Button>
                         <p class="t-sm muted">"Wren's messages arrive as notifications. To keep the connection open in the background, let Pulse run without battery limits."</p>
                         <Button variant=Variant::Secondary on_click=Callback::new(battery)>"Allow in background"</Button>
                         <Button variant=Variant::Ghost on_click=Callback::new(unpair)>"Unpair this phone"</Button>

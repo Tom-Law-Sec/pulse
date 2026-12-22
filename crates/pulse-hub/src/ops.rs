@@ -8,7 +8,7 @@
 //! answer: an answer reaches the run and request stored with its card.
 
 use crate::access::Mode;
-use crate::chat::{self, configured, error_entry, refresh_card, tell};
+use crate::chat::{self, configured, error_entry, refresh_card, system_entry, tell};
 use crate::{AnswerOutcome, ApiError, ApprovalRow, Hub, auth, err, internal};
 use axum::Json;
 use axum::extract::{Path as UrlPath, State};
@@ -36,6 +36,7 @@ const FILED: &str = "Filed as a card for the owner in Pulse and Vela; it runs on
 const NO_HELLO: &str = "the executor is not answering";
 pub const HELLO_WAIT: Duration = Duration::from_secs(15);
 const CHANGED: &str = "This card is not what the notification showed. Open Pulse to read it.";
+const OPEN_IT: &str = "Open the card in Pulse to approve a tool request.";
 const TOO_LONG: &str = "This card is too long to approve from a notification. Open Pulse.";
 const MISMATCH: &str = "the stored plan does not match what was shown";
 /// The exchange timed out: execd may still be running the plan.
@@ -160,8 +161,6 @@ pub fn propose(hub: &Hub, args: &Value) -> Result<Value, String> {
                 })?;
                 filed = ASKED_TO_READ;
             }
-        } else if mode == Mode::Full && !is_saved(hub, &p) {
-            return Err("This plan exceeds the delegated operations. Use a typed action or a reviewed repair. No action ran.".into());
         } else if wren_ops::looks_only(&p) {
             return Err(ONLY_LOOKS.into());
         } else if again.is_none()
@@ -430,8 +429,15 @@ fn fits(t: &str) -> bool {
 /// What a phone notification shows for a card, and whether that is the whole card (every step,
 /// the host and the risk, unshortened), so that Approve may be offered. One function for the
 /// message and for the answer, so the digest the phone sends is checked against the same text.
-/// A question (clarify) is never approvable.
+/// A question (clarify) is never approvable, nor is a plugin's tool request.
 pub fn shown(row: &ApprovalRow) -> (String, bool) {
+    if from_plugin(row) {
+        // Not sandboxed, and its arguments are only in the chat: it has to be opened.
+        let prompt = wren_ops::visible(row.prompt.as_deref().unwrap_or_default());
+        let text =
+            format!("high risk · tool request · open Pulse to see what it would do\n{prompt}");
+        return (text.chars().take(SHOWN_CHARS).collect(), false);
+    }
     let plan = stored_plan(row).filter(|_| row.kind == "plan");
     let full = match (&plan, row.kind.as_str()) {
         (Some(p), _) => {
@@ -465,6 +471,19 @@ pub fn shown(row: &ApprovalRow) -> (String, bool) {
     }
 }
 
+/// A card from Hermes's permission plugin, `<tool> (plugin approval rule)`: the rule `from_plugin`
+/// in `pulse-ui` uses. Only a lone tool name counts, so a shell command keeps its warning.
+fn from_plugin(row: &ApprovalRow) -> bool {
+    row.kind == "hermes_approval"
+        && (row.prompt.as_deref())
+            .and_then(|p| p.strip_suffix(" (plugin approval rule)"))
+            .is_some_and(|t| {
+                !t.is_empty()
+                    && t.chars()
+                        .all(|c| c.is_ascii_alphanumeric() || "_-.:/".contains(c))
+            })
+}
+
 pub fn digest_hex(text: &str) -> String {
     use sha2::{Digest, Sha256};
     Sha256::digest(text.as_bytes())
@@ -473,14 +492,38 @@ pub fn digest_hex(text: &str) -> String {
         .collect()
 }
 
+/// Fewest characters of a shortened id that are looked up.
+const SHORT_ID: usize = 8;
+
+/// The plan with this id, or the only one that starts with it. The error names ids to use instead,
+/// so that Wren does not go on polling a wrong one.
+fn find_plan(s: &crate::Store, id: &str) -> Result<ApprovalRow, String> {
+    let get = |id: &str| s.approval(id).map_err(|e| e.to_string());
+    if let Some(a) = get(id)?.filter(|a| a.kind == "plan") {
+        return Ok(a);
+    }
+    let ids = |prefix: &str| s.plan_ids(prefix).map_err(|e| e.to_string());
+    let hits = match id.len() >= SHORT_ID {
+        true => ids(id)?,
+        false => vec![],
+    };
+    match hits.as_slice() {
+        [one] => get(one)?.ok_or_else(|| format!("no plan {id}")),
+        [] => {
+            let recent = ids("")?.join(", ");
+            Err(format!("no plan {id}. The most recent plans: {recent}"))
+        }
+        _ => Err(format!(
+            "{id} matches more than one plan: {}. Send the whole id.",
+            hits.join(", ")
+        )),
+    }
+}
+
 /// `ops.status`: a plan's host, steps and state, the owner's detail text, and the run's result.
 pub fn status(hub: &Hub, args: &Value) -> Result<Value, String> {
     let id = args["plan_id"].as_str().ok_or("plan_id is required")?;
-    let a = store(hub)
-        .approval(id)
-        .map_err(|e| e.to_string())?
-        .filter(|a| a.kind == "plan")
-        .ok_or_else(|| format!("no plan {id}"))?;
+    let a = find_plan(&store(hub), id.trim())?;
     let plan = stored_plan(&a);
     let steps: Vec<String> = (plan.iter().flat_map(|p| &p.steps))
         .map(wren_ops::render)
@@ -774,7 +817,6 @@ async fn settle(hub: &Hub, row: ApprovalRow) -> String {
     };
     if let (true, Some(p), Ok(v)) = (auto, &plan, &r)
         && v["needs_owner"] == true
-        && hub.access_mode() != Mode::Full
     {
         // Nothing ran, and execd has not used up the id: the same plan now waits for a tap.
         let why = v["error"]
@@ -890,7 +932,8 @@ pub(crate) async fn answer_inner(
             return Err(err(StatusCode::PRECONDITION_FAILED, CHANGED));
         }
         if b.choice == "approve" && !approvable {
-            return Err(err(StatusCode::UNPROCESSABLE_ENTITY, TOO_LONG));
+            let why = if from_plugin(&row) { OPEN_IT } else { TOO_LONG };
+            return Err(err(StatusCode::UNPROCESSABLE_ENTITY, why));
         }
     }
     let hermes = match row.kind.as_str() {
@@ -979,8 +1022,8 @@ pub(crate) async fn answer_inner(
     Ok(Json(card(hub, id)?))
 }
 
-/// Expires cards older than 24 h. Wren hears about plans; Hermes prompts are declined so the run
-/// does not wait forever.
+/// Expires cards older than 24 h. A plan is only logged (Wren reads it with `ops.status`); Hermes
+/// prompts are declined so the run does not wait forever.
 pub async fn expire_tick(hub: &Arc<Hub>, now: chrono::DateTime<chrono::Utc>) {
     let rows: Vec<ApprovalRow> = {
         let s = store(hub);
@@ -1000,8 +1043,9 @@ pub async fn expire_tick(hub: &Arc<Hub>, now: chrono::DateTime<chrono::Utc>) {
         let h = hub.chat.get().map(|c| c.hermes.clone());
         let r = match (a.kind.as_str(), h) {
             ("plan", _) => {
+                // Logged only: a turn here had Wren file a variant that expired too.
                 let note = format!("{} expired unanswered", plan_name(&a));
-                tell(hub, a.conversation_id.as_deref(), &note).await;
+                system_entry(hub, a.conversation_id.as_deref(), &note);
                 Ok(())
             }
             (_, Some(h)) => decline(&h, &a, NO_ANSWER).await,
@@ -1130,5 +1174,7 @@ pub(crate) async fn access_get_route(
     h: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
     auth(&hub, &h)?;
-    Ok(Json(hub.access_status()))
+    let mut v = hub.access_status();
+    v["commands"] = json!(crate::chat::COMMANDS);
+    Ok(Json(v))
 }

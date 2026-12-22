@@ -44,7 +44,8 @@ class WrenRepostWorker(ctx: Context, p: WorkerParameters) : Worker(ctx, p) {
     val d = inputData
     WrenNotify.post(
       applicationContext,
-      WrenMsg(d.getLong("id", 0), d.getString("kind") ?: "checkin", d.getString("title") ?: "", d.getString("body") ?: ""),
+      WrenMsg(d.getLong("id", 0), d.getString("kind") ?: "checkin", d.getString("title") ?: "", d.getString("body") ?: "",
+        conversationId = d.getString("conversation")),
       null,
     )
     return Result.success()

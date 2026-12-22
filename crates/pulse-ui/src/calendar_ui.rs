@@ -734,11 +734,13 @@ fn EventForm(
             }
         });
     };
-    let delete = move |_| {
+    let confirm = RwSignal::new(false);
+    let delete = Callback::new(move |_| {
         let Some(eid) = id.get_value() else { return };
         spawn_local(async move {
             match ipc::call::<_, ()>("event_delete", &json!({ "id": eid })).await {
                 Ok(()) => {
+                    confirm.try_set(false);
                     toast(ctx, "Event deleted");
                     sync_now(ctx, None);
                     nav.back();
@@ -746,7 +748,7 @@ fn EventForm(
                 Err(e) => ctx.error(e),
             }
         });
-    };
+    });
     let date_field = move |label: &'static str, v: RwSignal<String>| {
         view! { <div class="field"><label>{label}<input type="date" prop:value=move || v.get() on:input=move |e| v.set(event_target_value(&e)) disabled=read_only/></label></div> }
     };
@@ -784,9 +786,15 @@ fn EventForm(
                 <crate::notes_ui::EntityNotes kind=EntityKind::Event id=eid/>
             })}
             {(id.get_value().is_some() && !read_only).then(|| view! {
-                <Button variant=Variant::Danger on_click=Callback::new(delete)>"Delete event"</Button>
+                <Button variant=Variant::Danger on_click=Callback::new(move |_| confirm.set(true))>"Delete event"</Button>
             })}
         </div>
+        <Sheet open=confirm title="Delete event?">
+            <div class="stack">
+                <p class="muted">"It is also removed from Nextcloud on the next sync."</p>
+                <Button variant=Variant::Danger on_click=delete>"Delete event"</Button>
+            </div>
+        </Sheet>
     }
 }
 
@@ -985,10 +993,15 @@ pub fn SyncLogScreen() -> impl IntoView {
 /// Today's events for the dashboard.
 #[component]
 pub fn TodayEvents() -> impl IntoView {
+    let ctx = use_ctx();
     let nav = use_nav();
     let status = RwSignal::new(None::<SyncStatus>);
     status_resource(status);
-    let t = Memo::new(|_| today());
+    // Tracks refresh so a new day is picked up.
+    let t = Memo::new(move |_| {
+        ctx.refresh.track();
+        today()
+    });
     let events = events_resource(t, t);
     view! {
         <section class="section">

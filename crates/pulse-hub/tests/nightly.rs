@@ -19,6 +19,7 @@ struct Mock {
     summary_tool: Mutex<Option<&'static str>>,
     store_tool: Mutex<Option<&'static str>>,
     fails: std::sync::atomic::AtomicBool,
+    empty: std::sync::atomic::AtomicBool,
 }
 
 async fn start(State(m): State<Arc<Mock>>, Json(b): Json<Value>) -> Json<Value> {
@@ -34,7 +35,10 @@ async fn events(
     let input = m.inputs.lock().unwrap()[id[4..].parse::<usize>().unwrap() - 1].clone();
     let (text, tool) = match input.contains("<<<RECORD") {
         true => (
-            "## Done\nFixed the leaking tap in the kitchen.",
+            match m.empty.load(SeqCst) {
+                true => " ",
+                false => "## Done\nFixed the leaking tap in the kitchen.",
+            },
             *m.summary_tool.lock().unwrap(),
         ),
         false => ("saved.", *m.store_tool.lock().unwrap()),
@@ -232,4 +236,114 @@ async fn sums_up_then_clears() {
         "{}",
         i[4]
     );
+}
+
+async fn hub_with(m: &Arc<Mock>) -> Arc<Hub> {
+    let dir = std::env::temp_dir().join(format!("pulse-hub-nightly-{}", uuid::Uuid::now_v7()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let base = serve(
+        Router::new()
+            .route("/v1/runs", post(start))
+            .route("/v1/runs/{id}/events", get(events))
+            .route("/v1/runs/{id}/stop", post(|| async { Json(json!({})) }))
+            .with_state(m.clone()),
+    )
+    .await;
+    let key = dir.join("k");
+    std::fs::write(&key, "test-key\n").unwrap();
+    let store = Store::open(&dir.join("devices.db")).unwrap();
+    let hub = Arc::new(Hub::new(Db::open_in_memory().unwrap(), store).unwrap());
+    let c = chat::spawn(hub.clone(), Hermes::new(&base, &key).unwrap());
+    assert!(hub.chat.set(c).is_ok());
+    hub
+}
+
+fn chat_titled(s: &Store, title: &str) -> String {
+    let c = ConversationNew {
+        title: title.into(),
+        ..Default::default()
+    };
+    let id = s.add_conversation("chat", &c).unwrap();
+    s.log_add_in(&id, "owner", "plant tulips", None, None, true)
+        .unwrap();
+    s.set_session(&id, "kept-session").unwrap();
+    id
+}
+
+fn pin(s: &Store, id: &str) {
+    let p = ConversationPatch {
+        pinned: Some(true),
+        ..Default::default()
+    };
+    assert!(s.patch_conversation(id, &p).unwrap());
+}
+
+/// The conversation of every entry still there.
+fn entries(hub: &Hub) -> Vec<String> {
+    let s = hub.store.lock().unwrap();
+    let l = s.log_after(0, 100).unwrap();
+    l.into_iter().map(|e| e.conversation_id).collect()
+}
+
+fn four() -> (NaiveTime, DateTime<Utc>) {
+    let at = NaiveTime::from_hms_opt(4, 0, 0).unwrap();
+    (at, "2026-12-20T04:00:00Z".parse().unwrap())
+}
+
+#[tokio::test]
+async fn pinned_main_keeps_its_entries_and_session() {
+    let hub = hub_with(&Arc::new(Mock::default())).await;
+    let other = {
+        let s = hub.store.lock().unwrap();
+        pin(&s, "main");
+        s.log_add("owner", "stay here", None, None, true).unwrap();
+        s.set_session("main", "main-session").unwrap();
+        chat_titled(&s, "Garden")
+    };
+    let (at, now) = four();
+    assert!(nightly::tick(&hub, at, false, now).await.unwrap());
+    assert_eq!(entries(&hub), ["main"]);
+    let s = hub.store.lock().unwrap();
+    assert_eq!(s.session("main").unwrap().as_deref(), Some("main-session"));
+    assert!(s.conversation(&other).unwrap().is_none());
+}
+
+#[tokio::test]
+async fn a_chat_pinned_between_summary_and_clear_is_kept() {
+    let m = Arc::new(Mock::default());
+    let hub = hub_with(&m).await;
+    let late = {
+        let s = hub.store.lock().unwrap();
+        s.log_add("owner", "my tap leaks", None, None, true)
+            .unwrap();
+        chat_titled(&s, "Garden")
+    };
+    let (at, now) = four();
+    // Summed up, but the reset is held back: shared memory never confirms.
+    let held = nightly::tick(&hub, at, true, now).await;
+    assert!(held.unwrap_err().contains("shared memory"));
+    assert_eq!(entries(&hub).len(), 2);
+    pin(&hub.store.lock().unwrap(), &late);
+    *m.store_tool.lock().unwrap() = Some("memory_store");
+    assert!(nightly::tick(&hub, at, true, now).await.unwrap());
+    assert_eq!(entries(&hub), std::slice::from_ref(&late));
+    let s = hub.store.lock().unwrap();
+    assert_eq!(s.session(&late).unwrap().as_deref(), Some("kept-session"));
+}
+
+#[tokio::test]
+async fn an_empty_summary_clears_nothing() {
+    let m = Arc::new(Mock::default());
+    m.empty.store(true, SeqCst);
+    let hub = hub_with(&m).await;
+    {
+        let s = hub.store.lock().unwrap();
+        s.log_add("owner", "my tap leaks", None, None, true)
+            .unwrap();
+        chat_titled(&s, "Garden");
+    }
+    let (at, now) = four();
+    let err = nightly::tick(&hub, at, false, now).await.unwrap_err();
+    assert!(err.contains("empty"), "{err}");
+    assert_eq!(entries(&hub).len(), 2);
 }
