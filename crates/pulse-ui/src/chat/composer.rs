@@ -358,6 +358,7 @@ fn forget_all() {
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Command {
+    Access,
     New,
     Search,
     Stop,
@@ -365,7 +366,8 @@ enum Command {
 }
 
 // Wren's skills join this list once the hub offers them.
-const COMMANDS: [(Command, &str, &str); 4] = [
+const COMMANDS: [(Command, &str, &str); 5] = [
+    (Command::Access, "/access", "Wren permissions"),
     (Command::New, "/new", "New chat"),
     (Command::Search, "/search", "Search your chats"),
     (Command::Stop, "/stop", "Stop Wren's reply"),
@@ -378,6 +380,11 @@ const COMMANDS: [(Command, &str, &str); 4] = [
 
 /// What the list shows while `text` is being typed: nothing once it is more than one word.
 fn matching(text: &str) -> Vec<(Command, &'static str, &'static str)> {
+    let text = if text.trim_end() == "/access" {
+        "/access"
+    } else {
+        text
+    };
     let Some(q) = text
         .strip_prefix('/')
         .filter(|q| !q.contains(char::is_whitespace))
@@ -448,6 +455,7 @@ pub fn Composer() -> impl IntoView {
     let hub = crate::hub_ui::use_hub();
     let (draft, typing) = (chat.draft, chat.typing);
     let tools = RwSignal::new(Vec::<String>::new());
+    let access = RwSignal::new(false);
     let (options, searching) = (RwSignal::new(false), RwSignal::new(false));
     let sending = RwSignal::new(false);
     // The conversation whose draft is in the field; follows `current` a moment later.
@@ -512,6 +520,7 @@ pub fn Composer() -> impl IntoView {
         draft.set(String::new());
         match c {
             Command::New => chat.create(ConversationNew::default()),
+            Command::Access => access.set(true),
             Command::Search => searching.set(true),
             Command::Stop => stop(chat),
             Command::Emergency => spawn_local(async move {
@@ -614,7 +623,7 @@ pub fn Composer() -> impl IntoView {
             {move || why().map(|w| view! { <p class="composer-note" role="status">{w}</p> })}
             <div class="composer-row">
                 <Show when=move || chat.paired()>
-                    <IconButton icon=icondata::LuPlus label="Attach, tools and model" on_click=Callback::new(move |_| options.set(true))/>
+                    <IconButton icon=icondata::LuPlus label="Access, attachments, tools and model" on_click=Callback::new(move |_| options.set(true))/>
                 </Show>
                 <textarea rows="1" placeholder="Message" aria-label="Message Wren"
                     prop:value=move || draft.get()
@@ -638,7 +647,8 @@ pub fn Composer() -> impl IntoView {
                 }}
             </div>
         </form>
-        <Options open=options shown=shown tools=tools/>
+        <Options open=options shown=shown tools=tools access=access/>
+        <AccessPicker open=access/>
         <Search open=searching/>
     }
 }
@@ -738,10 +748,135 @@ fn item_view(i: Item) -> impl IntoView {
     }
 }
 
+const ACCESS: [(&str, &str, &str); 4] = [
+    ("ask", "Ask", "Confirm each server plan and tracker change."),
+    ("review", "Review", "Preview changes. No server plans run."),
+    (
+        "automatic",
+        "Automatic",
+        "Run routine checks and reviewed repairs. Ask about other changes.",
+    ),
+    (
+        "full",
+        "Full access",
+        "Allow supported actions, bulk tracker deletes and untimed file reads. Secrets and unrestricted root stay blocked.",
+    ),
+];
+
+async fn access_status() -> Result<(usize, String), String> {
+    let v = ipc::call0::<serde_json::Value>("wren_access").await?;
+    let i = ACCESS
+        .iter()
+        .position(|m| v["mode"] == m.0)
+        .ok_or("Unknown access mode")?;
+    let note = if v["emergency_stop"] == true {
+        " · Emergency stop on"
+    } else if v["server_automation_enabled"] == false {
+        " · Server automation disabled"
+    } else {
+        ""
+    };
+    Ok((i, format!("Current · {}{note}", ACCESS[i].1)))
+}
+
+#[component]
+fn AccessPicker(open: RwSignal<bool>) -> impl IntoView {
+    let chat = use_chat();
+    let ctx = use_ctx();
+    let current = RwSignal::new(None::<usize>);
+    let choice = RwSignal::new(None::<usize>);
+    let busy = RwSignal::new(false);
+    let note = RwSignal::new(String::new());
+    let generation = RwSignal::new(0_u64);
+    Effect::new(move |_| {
+        generation.update(|g| *g += 1);
+        let id = generation.get_untracked();
+        if !open.get() {
+            return;
+        }
+        current.set(None);
+        choice.set(None);
+        note.set("Checking access…".into());
+        spawn_local(async move {
+            let result = access_status().await;
+            if generation.try_get_untracked() != Some(id) {
+                return;
+            }
+            match result {
+                Ok((i, label)) => {
+                    current.set(Some(i));
+                    choice.set(Some(i));
+                    note.set(label);
+                }
+                Err(_) => {
+                    note.set("Access unavailable. Check your connection and hub version.".into())
+                }
+            }
+        });
+    });
+    let apply = move |_| {
+        let Some(i) = choice.get_untracked() else {
+            return;
+        };
+        if busy.get_untracked()
+            || current.get_untracked().is_none()
+            || current.get_untracked() == Some(i)
+        {
+            return;
+        }
+        busy.set(true);
+        let request = SendRequest::new(
+            &chat.current.get_untracked(),
+            &format!("/access {}", ACCESS[i].0),
+        );
+        spawn_local(async move {
+            let sent = ipc::call::<_, i64>("wren_send", &json!({"request":request})).await;
+            let result = access_status().await;
+            if busy.try_set(false).is_some() {
+                return;
+            }
+            if let Ok((actual, label)) = result {
+                current.set(Some(actual));
+                choice.set(Some(actual));
+                note.set(label);
+                if sent.is_ok() && actual == i {
+                    open.set(false);
+                    toast(ctx, ACCESS[i].1);
+                    return;
+                }
+            } else {
+                current.set(None);
+                note.set("Reopen Access to check the current mode.".into());
+            }
+            ctx.error(
+                sent.err()
+                    .unwrap_or_else(|| "Change unconfirmed. Check Access before retrying.".into()),
+            );
+        });
+    };
+    view! {
+        <Sheet open=open title="Wren access">
+            <div class="stack">
+                <strong role="status">{move || note.get()}</strong>
+                <p class="muted t-sm">"Applies to all Wren chats until you change it."</p>
+                {ACCESS.into_iter().enumerate().map(|(i,(_,label,hint))| view! {
+                    <button class="access-option" type="button" aria-pressed=move || (choice.get()==Some(i)).to_string()
+                        disabled=move || busy.get() || current.get().is_none() on:click=move |_| choice.set(Some(i))>
+                        <strong>{label}</strong><span>{hint}</span>
+                    </button>
+                }).collect_view()}
+                <button class="access-option" type="button" disabled=move || busy.get() || current.get().is_none() || choice.get()==current.get()
+                    on:click=apply>{move || if busy.get() {"Checking…".to_string()} else {choice.get().map_or_else(|| "Apply".into(),|i|format!("Apply {}",ACCESS[i].1))}}</button>
+            </div>
+        </Sheet>
+    }
+}
+
 // ---------- options ----------
 
 #[component]
 fn Options(
+    access: RwSignal<bool>,
     open: RwSignal<bool>,
     shown: RwSignal<Option<String>>,
     tools: RwSignal<Vec<String>>,
@@ -778,6 +913,9 @@ fn Options(
         <input node_ref=files type="file" multiple hidden on:change=move |_| picked(files, false)/>
         <Sheet open=open title="Add to your message">
             <div class="stack">
+                <button type="button" class="access-option" on:click=move |_| { open.set(false); access.set(true); }>
+                    <strong>"Access"</strong><span>"Permissions for all Wren chats ›"</span>
+                </button>
                 <div class="sources">
                     {source(icondata::LuCamera, "Camera", camera)}
                     {source(icondata::LuImage, "Photos", photos)}
@@ -1114,7 +1252,10 @@ mod tests {
     #[test]
     fn commands_filter_and_text_stays_text() {
         let names = |t: &str| matching(t).iter().map(|c| c.1).collect::<Vec<_>>();
-        assert_eq!(names("/").len(), 4);
+        assert_eq!(names("/").len(), 5);
+        assert_eq!(names("/access "), ["/access"]);
+        assert_eq!(exact("/access"), Some(Command::Access));
+        assert!(names("/access full").is_empty());
         assert_eq!(names("/ST"), ["/stop", "/emergency-stop"]);
         assert_eq!(names("/sea"), ["/search"]);
         for text in [

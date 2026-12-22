@@ -252,3 +252,8 @@ pub fn wren_open_pending(app: AppHandle) -> Option<String> {
         .ok()
         .and_then(|v| v["screen"].as_str().map(String::from))
 }
+
+#[tauri::command]
+pub async fn wren_access(app: AppHandle) -> Result<serde_json::Value, String> {
+    hub(&app)?.wren_access().await.map_err(|e| e.to_string())
+}

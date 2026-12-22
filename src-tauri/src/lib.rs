@@ -215,6 +215,7 @@ pub fn run() {
             wren_cmd::wren_stream,
             wren_cmd::wren_answer,
             wren_cmd::ops_stop_get,
+            wren_cmd::wren_access,
             wren_cmd::ops_stop_set,
             wren_cmd::wren_open_pending,
             wren_cmd::wren_on_screen,

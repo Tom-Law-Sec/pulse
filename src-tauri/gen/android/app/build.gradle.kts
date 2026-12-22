@@ -14,12 +14,15 @@ val tauriProperties = Properties().apply {
     }
 }
 
+// Preview installs alongside the stable app. Sign its APK separately.
+val pulsePreview = providers.environmentVariable("PULSE_PREVIEW").orNull == "1"
 android {
     compileSdk = 37
     namespace = "dev.pulse.tracker"
     defaultConfig {
         manifestPlaceholders["usesCleartextTraffic"] = "false"
-        applicationId = "dev.pulse.tracker"
+        applicationId = if (pulsePreview) "dev.pulse.tracker.preview" else "dev.pulse.tracker"
+        manifestPlaceholders["pulseLabel"] = if (pulsePreview) "Pulse Preview" else "@string/app_name"
         minSdk = 24
         targetSdk = 37
         versionCode = tauriProperties.getProperty("tauri.android.versionCode", "1").toInt()
@@ -28,7 +31,7 @@ android {
     // Release key lives outside the repo; keystore.properties (gitignored) points at it.
     // Without that file, release builds stay unsigned.
     val keystoreProps = rootProject.file("keystore.properties")
-    if (keystoreProps.exists()) {
+    if (!pulsePreview && keystoreProps.exists()) {
         val kp = Properties().apply { keystoreProps.inputStream().use { load(it) } }
         signingConfigs.create("release") {
             storeFile = file(kp.getProperty("storeFile"))

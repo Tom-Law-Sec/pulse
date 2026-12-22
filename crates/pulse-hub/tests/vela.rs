@@ -72,7 +72,10 @@ async fn owner_token_allowed() {
     let (url, hub) = vela(&auth).await;
     let r = get_stop(&url, Some(OWNER_TOKEN)).await;
     assert_eq!(r.status(), 200);
-    assert_eq!(r.json::<Value>().await.unwrap(), json!({"on": false}));
+    assert_eq!(
+        r.json::<Value>().await.unwrap(),
+        json!({"on": false, "access": hub.access_status()})
+    );
     // Second call is served from the cache.
     assert_eq!(get_stop(&url, Some(OWNER_TOKEN)).await.status(), 200);
     assert_eq!(hits.load(Ordering::SeqCst), 1);
@@ -184,4 +187,53 @@ fn auth_url_must_be_loopback_http() {
     ] {
         assert!(check_auth_url(bad).is_err(), "{bad}");
     }
+}
+
+#[tokio::test]
+async fn access_vela_owner_only_and_shared_with_pulse() {
+    let (auth, _) = owui().await;
+    let (url, hub) = vela(&auth).await;
+    let client = reqwest::Client::new();
+    let send = |token: &str| {
+        client
+            .post(format!("{url}/v1/chat/send"))
+            .bearer_auth(token)
+            .header("sec-fetch-site", "same-origin")
+            .header("x-vela-wren", "1")
+            .json(&json!({"text":"/access review"}))
+            .send()
+    };
+    let status = |token: &str| {
+        client
+            .get(format!("{url}/v1/ops/stop"))
+            .bearer_auth(token)
+            .header("sec-fetch-site", "same-origin")
+            .header("x-vela-wren", "1")
+            .send()
+    };
+    assert_eq!(status(OTHER_TOKEN).await.unwrap().status(), 401);
+    assert_eq!(
+        status(OWNER_TOKEN)
+            .await
+            .unwrap()
+            .json::<serde_json::Value>()
+            .await
+            .unwrap()["access"]["mode"],
+        "ask"
+    );
+    assert_eq!(send(OTHER_TOKEN).await.unwrap().status(), 401);
+    assert_eq!(send(OWNER_TOKEN).await.unwrap().status(), 202);
+    assert_eq!(
+        status(OWNER_TOKEN)
+            .await
+            .unwrap()
+            .json::<serde_json::Value>()
+            .await
+            .unwrap()["access"]["mode"],
+        "review"
+    );
+    assert_eq!(
+        pulse_hub::tools::call(&hub, "access.status", &json!({})).unwrap()["mode"],
+        "review"
+    );
 }

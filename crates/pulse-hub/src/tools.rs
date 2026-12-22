@@ -44,6 +44,12 @@ fn tools() -> Vec<Tool> {
     vec![
         // ---- reads ----
         Tool {
+            name: "access.status",
+            description: "Read the current owner access mode for every Wren chat. Check this before acting. Review previews changes, Ask waits for owner approval, Automatic runs routine plans, Full grants supported operations and permitted file reads. Only the authenticated owner can change mode. Never suggest escalating access to work around a refusal.",
+            props: none,
+            required: &[],
+        },
+        Tool {
             name: "pulse.schema",
             description: "Every readable view (wren_*) with its columns and what it holds. Start here to write pulse.query SQL.",
             props: none,
@@ -521,7 +527,7 @@ fn tools() -> Vec<Tool> {
         Tool {
             name: "ops.propose",
             description: "Run a fix or a look around as root on one of the owner's servers. `media-server` is the optional remote host; `home-server` is the host running the hub. Check which one the owner means: every result names its host.\n\
-NO TAP: a plan runs at once and this call returns its result (status done or failed) when every step is one of: logs; disk_usage; inspect_container; restart_container or update_container of an ordinary container; restart_unit of a unit on the owner's list; or a shell step that is ONE plain read-only command: df du ls stat lsblk findmnt free uptime uname lscpu nproc lsusb lspci sensors hostname date id whoami w who last ps ip ping(-c 1 to 5) smartctl(-a -H -i -A /dev/x) netbird status; ss with letters only, like ss -tulnp; systemctl status|is-active|is-enabled|is-failed|list-units|list-unit-files|list-timers; journalctl (no -f); docker ps|images|info|version|top X|logs X|stats --no-stream|system df|compose ls (no --format, --no-trunc or -f to follow); zpool status|list; zfs list|get; btrfs filesystem df|show|usage. It may be piped into at most two of grep, head, tail, sort, uniq, wc with plain flags and no file names. Never use quotes, ; && || $ > < * ? ( ) or sudo: those need a tap. Use full paths. Split work into several steps instead of joining commands; use inspect_container, not docker inspect.\n\
+Check access.status first. The current mode overrides this Automatic mode guide. NO TAP: a plan runs at once and this call returns its result (status done or failed) when every step is one of: logs; disk_usage; inspect_container; restart_container or update_container of an ordinary container; restart_unit of a unit on the owner's list; or a shell step that is ONE plain read-only command: df du ls stat lsblk findmnt free uptime uname lscpu nproc lsusb lspci sensors hostname date id whoami w who last ps ip ping(-c 1 to 5) smartctl(-a -H -i -A /dev/x) netbird status; ss with letters only, like ss -tulnp; systemctl status|is-active|is-enabled|is-failed|list-units|list-unit-files|list-timers; journalctl (no -f); docker ps|images|info|version|top X|logs X|stats --no-stream|system df|compose ls (no --format, --no-trunc or -f to follow); zpool status|list; zfs list|get; btrfs filesystem df|show|usage. It may be piped into at most two of grep, head, tail, sort, uniq, wc with plain flags and no file names. Never use quotes, ; && || $ > < * ? ( ) or sudo: those need a tap. Use full paths. Split work into several steps instead of joining commands; use inspect_container, not docker inspect.\n\
 READING FILES: use read_file, search_file, list_dir and find_files, not cat, sed, grep or find. The first time, the owner gets one card to let you read on that server for an hour; once they tap it you are told and reading needs no tap. Secrets can't be read. Never file a card just to look at something.\n\
 ONE CARD PER PROBLEM: first find the cause, then file a single plan that holds the whole fix: a copy of each file it changes, the change, a check, and the restart. Say in the summary what is wrong and what the fix does, in plain words. Fill in if_it_happens_again: its steps then run by themselves whenever the target fails again (3 times in 24 hours at most). Put there only what helps the next time, such as clearing a stale file and a restart, not the edit you are making now. Don't file variants of a card that is waiting.\n\
 NEEDS A TAP: any other shell command (deletes, installs, OS upgrades, reboots, firewall, users, permissions); restarts and updates of databases, caches, vaultwarden, gateways, finance, forgejo, nextcloud, paperless, immich, caddy, adguard, open-webui, model services, hermes, cloudflared, netbird and whatever else the owner listed; a 4th automatic restart or update of one target in 24 hours; everything while the emergency stop is on. Such a plan returns at once with status pending: a card is filed in Pulse and Vela. Don't ask the user about it or wait in this conversation: carry on with the rest of the task, mention the card in the final answer, and read the outcome later with ops.status (it is not sent to this conversation). Never assume approval.\n\
@@ -853,7 +859,10 @@ fn delete_many(hub: &Hub, tool: &str, args: &Value) -> Result<Value, String> {
         return Err("ids is empty".into());
     }
     let _gate = DELETE_GATE.lock().unwrap_or_else(|p| p.into_inner());
-    if ids.len() + recent_deletes(hub)? <= BULK_LIMIT {
+    if matches!(hub.access_mode(), crate::access::Mode::Full)
+        || hub.explicit_ask()
+        || ids.len() + recent_deletes(hub)? <= BULK_LIMIT
+    {
         return run_delete(hub, tool, &ids);
     }
     let what = tool.split('.').next().unwrap_or(tool);
@@ -901,6 +910,18 @@ pub fn on_answer(hub: &Hub, message_id: i64, answer: &str) -> Result<(), String>
     if answer == "not_yet" {
         return db(hub)?.wren_settle(&aid, "declined").map_err(e);
     }
+    if hub.access_mode() == crate::access::Mode::Review {
+        return db(hub)?.wren_settle(&aid, "declined").map_err(e);
+    }
+    if let Some(name) = tool.strip_prefix("owner_ask.") {
+        if name.starts_with("ops.") && name != "ops.forget_fix" {
+            return Err("Use server plan cards.".into());
+        }
+        let result = run_tool(hub, name, &args);
+        let state = if result.is_ok() { "applied" } else { "failed" };
+        db(hub)?.wren_settle(&aid, state).map_err(e)?;
+        return result.map(|_| ());
+    }
     let ids: Vec<String> = get(&args, "ids")?;
     let status = match run_delete(hub, &tool, &ids) {
         Ok(_) => "applied",
@@ -911,6 +932,77 @@ pub fn on_answer(hub: &Hub, message_id: i64, answer: &str) -> Result<(), String>
 
 /// One tool call. Errors are plain sentences for Wren.
 pub fn call(hub: &Hub, name: &str, args: &Value) -> Result<Value, String> {
+    use crate::access::Mode;
+    if name == "access.status" {
+        return Ok(hub.access_status());
+    }
+    let read = matches!(
+        name,
+        "pulse.schema"
+            | "pulse.query"
+            | "today_overview"
+            | "search_everything"
+            | "habits.list"
+            | "habits.get"
+            | "todos.list"
+            | "notes.search"
+            | "notes.get"
+            | "calendar.range"
+            | "workouts.history"
+            | "workouts.get"
+            | "workouts.sessions"
+            | "health.day"
+            | "nutrition.day"
+            | "finance.month"
+            | "finance.categories"
+            | "finance.dashboard"
+            | "finance.uncategorised"
+            | "notifications.history"
+            | "actions.list"
+            | "ops.status"
+            | "ops.saved_fixes"
+            | "chat.files"
+            | "chat.read_file"
+    );
+    if !read && name != "ops.propose" {
+        if !names().contains(&name) {
+            return Err(format!("Unknown tool {name}"));
+        }
+        match hub.access_mode() {
+            Mode::Review => {
+                return Ok(
+                    json!({"status":"preview","executed":false,"tool":name,"message":"Review mode. Nothing changed."}),
+                );
+            }
+            Mode::Ask if hub.explicit_ask() => return ask_write(hub, name, args),
+            _ => (),
+        }
+    }
+    run_tool(hub, name, args)
+}
+
+fn ask_write(hub: &Hub, name: &str, args: &Value) -> Result<Value, String> {
+    // Do not turn large attachments into notifications or silently approve unseen arguments.
+    let text = serde_json::to_string(args).map_err(|e| e.to_string())?;
+    if text.len() > 1400 || name == "chat.send_file" || wren_ops::redact(&text) != text {
+        return Err("Ask mode requires a small, reviewable change. No data was written.".into());
+    }
+    let summary = format!("Review {name}");
+    let aid = db(hub)?.wren_pending(name, args, &summary).map_err(e)?;
+    let s = store(hub)?;
+    let body = format!(
+        "Proposed change (untrusted data)\n{}\n\nDone allows this once. Not yet declines.",
+        wren_ops::visible(&text)
+    );
+    let mid = s.add_message("checkin", &summary, &body)?;
+    s.add_confirmation(mid, &aid, &format!("owner_ask.{name}"), args)
+        .map_err(|e| e.to_string())?;
+    Ok(
+        json!({"status":"waiting_for_user","action_id":aid,"message":"Waiting for the owner's phone confirmation. Do not retry."}),
+    )
+}
+
+fn run_tool(hub: &Hub, name: &str, args: &Value) -> Result<Value, String> {
     let r = dispatch(hub, name, args);
     if r.is_ok() && name.starts_with("calendar.") && name != "calendar.range" {
         hub.caldav_kick.notify_one(); // push Wren's event change to Nextcloud now

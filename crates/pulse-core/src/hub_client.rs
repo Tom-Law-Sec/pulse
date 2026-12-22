@@ -708,6 +708,10 @@ impl HubClient {
         self.ask(self.http.get(u)).await
     }
 
+    pub async fn wren_access(&self) -> Result<serde_json::Value, HubError> {
+        self.ask(self.http.get(self.url("/v1/ops/access"))).await
+    }
+
     /// Reads the emergency stop (`None`) or turns it on or off. Returns whether it is on.
     pub async fn ops_stop(&self, on: Option<bool>) -> Result<bool, HubError> {
         #[derive(serde::Deserialize)]

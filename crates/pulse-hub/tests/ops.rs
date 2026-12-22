@@ -1610,3 +1610,146 @@ async fn auto_plan_without_executor_fails_not_pending() {
     assert_eq!(state(&e.hub, &id), "failed");
     assert_eq!(row(&e.hub, &id).answered_by.as_deref(), Some("auto"));
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn access_owner_commands_are_shared_persistent_and_not_model_calls() {
+    let e = env_with(true).await;
+    let client = reqwest::Client::new();
+    let send = |token: String, text: &str| {
+        client
+            .post(format!("{}/v1/chat/send", e.url))
+            .bearer_auth(token)
+            .json(&json!({"text":text}))
+            .send()
+    };
+    let status = |token: String| {
+        client
+            .get(format!("{}/v1/ops/access", e.url))
+            .bearer_auth(token)
+            .send()
+    };
+    assert_eq!(status("wrong".into()).await.unwrap().status(), 401);
+    assert_eq!(
+        status(e.token.clone())
+            .await
+            .unwrap()
+            .json::<Value>()
+            .await
+            .unwrap()["mode"],
+        "automatic"
+    );
+    let mode = || e.hub.access_mode().name();
+    assert_eq!(mode(), "automatic");
+    assert_eq!(
+        send("wrong".into(), "/access full").await.unwrap().status(),
+        401
+    );
+    assert_eq!(
+        send(e.token.clone(), "/access invalid")
+            .await
+            .unwrap()
+            .status(),
+        422
+    );
+    assert!(pulse_hub::tools::call(&e.hub, "access.set", &json!({"mode":"full"})).is_err());
+    assert_eq!(mode(), "automatic");
+    for cmd in ["/access", "/access review"] {
+        assert_eq!(send(e.token.clone(), cmd).await.unwrap().status(), 202);
+    }
+    assert_eq!(mode(), "review");
+    assert_eq!(
+        propose(&e.hub, shell_args("uptime")).unwrap()["status"],
+        "preview"
+    );
+    assert_eq!(
+        pulse_hub::tools::call(&e.hub, "notes.create", &json!({"title":"preview"})).unwrap()["executed"],
+        false
+    );
+    assert_eq!(approval_notes(&e.hub), 0);
+    assert_eq!(
+        send(e.token.clone(), "/access ask").await.unwrap().status(),
+        202
+    );
+    assert_eq!(
+        propose(&e.hub, shell_args("uptime")).unwrap()["status"],
+        "pending"
+    );
+    std::fs::write(e.dir.join("stop"), "stop").unwrap();
+    assert_eq!(
+        send(e.token.clone(), "/access full")
+            .await
+            .unwrap()
+            .status(),
+        422
+    );
+    std::fs::remove_file(e.dir.join("stop")).unwrap();
+    assert_eq!(
+        send(e.token.clone(), "/access full")
+            .await
+            .unwrap()
+            .status(),
+        202
+    );
+    #[cfg(unix)]
+    {
+        let seen = fake_execd(&e.dir.join("execd.sock"), FINE);
+        let mut read = shell_args("cat /etc/os-release");
+        read["host"] = json!("media-server");
+        assert_eq!(propose(&e.hub, read).unwrap()["status"], "done");
+        assert_eq!(seen.lock().unwrap()[0]["owner_read_grant"], true);
+        assert_eq!(seen.lock().unwrap()[0]["auto"], true);
+        assert!(propose(&e.hub, shell_args("cat /etc/shadow")).is_err());
+        assert!(
+            seen.lock()
+                .unwrap()
+                .iter()
+                .skip(1)
+                .all(|v| v == &json!({"rules":true}))
+        );
+    }
+    let reopened = Hub::new(
+        Db::open_in_memory().unwrap(),
+        Store::open(&e.dir.join("devices.db")).unwrap(),
+    )
+    .unwrap()
+    .with_auto_approve(true);
+    assert_eq!(reopened.access_mode().name(), "full");
+    assert_eq!(
+        send(e.token.clone(), "/access automatic")
+            .await
+            .unwrap()
+            .status(),
+        202
+    );
+    assert_eq!(mode(), "automatic");
+    assert_eq!(e.hub.store.lock().unwrap().open_turns().unwrap(), 0);
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn access_review_stops_a_queued_automatic_plan() {
+    let e = env_with(true).await;
+    let seen = fake_execd(&e.dir.join("execd.sock"), FINE);
+    let lock = e.hub.exec_lock.lock().await;
+    let h = e.hub.clone();
+    let task = tokio::task::spawn_blocking(move || propose(&h, shell_args("uptime")));
+    tokio::time::timeout(Duration::from_secs(8), async {
+        while !log(&e.hub).iter().any(|entry| entry.role == "card") {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let r = reqwest::Client::new()
+        .post(format!("{}/v1/chat/send", e.url))
+        .bearer_auth(&e.token)
+        .json(&json!({"text":"/access review"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 202);
+    drop(lock);
+    let outcome = task.await.unwrap().unwrap();
+    assert_eq!(outcome["status"], "failed", "{outcome}");
+    assert!(seen.lock().unwrap().is_empty());
+}

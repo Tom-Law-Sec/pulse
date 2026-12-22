@@ -186,6 +186,7 @@ fn reads_only(tool: &str) -> bool {
         "vision_analyze",
     ];
     const PULSE: &[&str] = &[
+        "access_status",
         "pulse_schema",
         "pulse_query",
         "search_everything",
@@ -1081,7 +1082,6 @@ pub(crate) async fn send_inner(
     _who: &str, // not stored yet
     r: &SendRequest,
 ) -> Result<(StatusCode, Json<Value>), ApiError> {
-    let chat = configured(hub)?;
     if r.file_ids.is_empty() || !r.text.is_empty() {
         check(&r.text).map_err(unprocessable)?;
     }
@@ -1097,7 +1097,16 @@ pub(crate) async fn send_inner(
         return Err(unprocessable("bad tool_hints"));
     }
     existing(&*hub.store.lock().map_err(internal)?, &r.conversation_id)?;
-    let id = chat.post(r).await.map_err(refused)?;
+    if r.text.split_whitespace().next() == Some("/access") {
+        if !r.file_ids.is_empty() || !r.tool_hints.is_empty() {
+            return Err(unprocessable("Send /access on its own."));
+        }
+        let id = hub
+            .access_command(_who, r.text.trim(), &r.conversation_id)
+            .map_err(|e| unprocessable(&e))?;
+        return Ok((StatusCode::ACCEPTED, Json(json!({"id":id}))));
+    }
+    let id = configured(hub)?.post(r).await.map_err(refused)?;
     Ok((StatusCode::ACCEPTED, Json(json!({ "id": id }))))
 }
 

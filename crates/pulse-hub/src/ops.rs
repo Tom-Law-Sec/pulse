@@ -7,6 +7,7 @@
 //! that asked (`approvals.conversation_id`). That says where things are shown, never who may
 //! answer: an answer reaches the run and request stored with its card.
 
+use crate::access::Mode;
 use crate::chat::{self, configured, error_entry, refresh_card, tell};
 use crate::{AnswerOutcome, ApiError, ApprovalRow, Hub, auth, err, internal};
 use axum::Json;
@@ -131,14 +132,23 @@ pub fn propose(hub: &Hub, args: &Value) -> Result<Value, String> {
         return Err("a plan needs a summary and at least one step".into());
     }
     let mut p = wren_ops::validate(&p)?;
-    let unattended = hub.auto_approve && !hub.stop_flag.exists();
+    let mode = hub.access_mode();
+    if mode == Mode::Review {
+        return Ok(
+            json!({"status":"preview","executed":false,"host":host_text(p.host),"steps":short_steps(&p),"risk":p.risk,"message":"Review mode. Nothing ran or was scheduled."}),
+        );
+    }
+    let unattended = hub.auto_approve && mode.automatic() && !hub.stop_flag.exists();
+    if mode == Mode::Full && !unattended {
+        return Err("Automatic operations are stopped.".into());
+    }
     let mut filed = FILED;
     if unattended {
         if let Some(q) = wren_ops::routine_form(&p) {
             p = wren_ops::validate(&q)?;
         }
         if wren_ops::auto_ok(&p) {
-            if p.steps.iter().any(Step::reads) && !may_read(hub, p.host)? {
+            if mode != Mode::Full && p.steps.iter().any(Step::reads) && !may_read(hub, p.host)? {
                 p = wren_ops::validate(&Plan {
                     steps: vec![Step::AllowReading {
                         minutes: READING_MINUTES,
@@ -150,6 +160,8 @@ pub fn propose(hub: &Hub, args: &Value) -> Result<Value, String> {
                 })?;
                 filed = ASKED_TO_READ;
             }
+        } else if mode == Mode::Full && !is_saved(hub, &p) {
+            return Err("This plan exceeds the delegated operations. Use a typed action or a reviewed repair. No action ran.".into());
         } else if wren_ops::looks_only(&p) {
             return Err(ONLY_LOOKS.into());
         } else if again.is_none()
@@ -532,6 +544,18 @@ pub async fn execute(
     auto: bool,
     limit: Duration,
 ) -> Result<Value, String> {
+    execute_mode(sock, plan, approval_id, digest, auto, limit, false).await
+}
+
+async fn execute_mode(
+    sock: &Path,
+    plan: &Plan,
+    approval_id: &str,
+    digest: &str,
+    auto: bool,
+    limit: Duration,
+    full_read: bool,
+) -> Result<Value, String> {
     #[cfg(unix)]
     {
         let connect = async || {
@@ -545,11 +569,14 @@ pub async fn execute(
             }));
         }
         let c = connect().await?;
+        if full_read {
+            return ask(c,&json!({"approval_id":approval_id,"plan":plan,"digest":digest,"auto":auto,"owner_read_grant":true}),limit).await;
+        }
         exchange(c, plan, approval_id, digest, auto, limit).await
     }
     #[cfg(not(unix))]
     {
-        let _ = (sock, plan, approval_id, digest, auto, limit);
+        let _ = (sock, plan, approval_id, digest, auto, limit, full_read);
         Err(NOT_RUNNING.into())
     }
 }
@@ -725,12 +752,29 @@ async fn settle(hub: &Hub, row: ApprovalRow) -> String {
     let r = match (&plan, &row.digest) {
         (Some(p), Some(d)) => {
             let _one = hub.exec_lock.lock().await; // released before the outcome is reported
-            execute(&hub.execd, p, &id, d, auto, hub.exec_timeout).await
+            let mode = hub.access_mode();
+            if mode == Mode::Review || (auto && !mode.automatic()) {
+                Ok(
+                    json!({"ok":false,"steps":[],"error":"Access changed before execution. Nothing ran."}),
+                )
+            } else {
+                execute_mode(
+                    &hub.execd,
+                    p,
+                    &id,
+                    d,
+                    auto,
+                    hub.exec_timeout,
+                    auto && mode == Mode::Full && p.steps.iter().any(Step::reads),
+                )
+                .await
+            }
         }
         _ => Err(MISMATCH.to_string()),
     };
     if let (true, Some(p), Ok(v)) = (auto, &plan, &r)
         && v["needs_owner"] == true
+        && hub.access_mode() != Mode::Full
     {
         // Nothing ran, and execd has not used up the id: the same plan now waits for a tap.
         let why = v["error"]
@@ -817,6 +861,9 @@ pub(crate) async fn answer_inner(
         .approval(id)
         .map_err(internal)?
         .ok_or_else(|| err(StatusCode::NOT_FOUND, "no such approval"))?;
+    if b.choice == "approve" && hub.access_mode() == Mode::Review {
+        return Err(err(StatusCode::CONFLICT, "Review mode prevents execution."));
+    }
     let text = b.text.as_deref().map(str::trim).unwrap_or("");
     match (b.choice.as_str(), row.kind.as_str()) {
         ("approve" | "deny", "hermes_clarify") => {
@@ -1076,4 +1123,12 @@ pub(crate) async fn stop_get_route(
 ) -> Result<Json<Value>, ApiError> {
     auth(&hub, &h)?;
     Ok(Json(json!({ "on": hub.stop_flag.exists() })))
+}
+
+pub(crate) async fn access_get_route(
+    State(hub): State<Arc<Hub>>,
+    h: HeaderMap,
+) -> Result<Json<Value>, ApiError> {
+    auth(&hub, &h)?;
+    Ok(Json(hub.access_status()))
 }

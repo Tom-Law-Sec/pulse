@@ -41,7 +41,7 @@
 
     <application
         android:icon="@mipmap/ic_launcher"
-        android:label="@string/app_name"
+        android:label="${pulseLabel}"
         android:theme="@style/Theme.pulse_app"
         android:allowBackup="false"
         android:dataExtractionRules="@xml/data_extraction_rules"
@@ -49,7 +49,7 @@
         <activity
             android:configChanges="orientation|keyboardHidden|keyboard|screenSize|locale|smallestScreenSize|screenLayout|uiMode"
             android:launchMode="singleTask"
-            android:label="@string/main_activity_title"
+            android:label="${pulseLabel}"
             android:name=".MainActivity"
             android:exported="true">
             <intent-filter>

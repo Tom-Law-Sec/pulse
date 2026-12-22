@@ -145,6 +145,9 @@ struct Request {
     approval_id: String,
     plan: Plan,
     digest: String,
+    /// Owner policy from the authenticated hub only, never from a model's Plan.
+    #[serde(default)]
+    owner_read_grant: bool,
     /// Required: a hub that does not say whether the owner tapped is refused.
     auto: bool,
 }
@@ -289,6 +292,7 @@ fn check_cap(ledger: &Path, targets: &[String]) -> Result<(), Refusal> {
 /// Returns what it restarts or updates, by resolved name.
 fn preflight(
     p: &Plan,
+    owner_read_grant: bool,
     cfg: &Config,
     r: &dyn Runner,
     deadline: Instant,
@@ -298,7 +302,7 @@ fn preflight(
             "the plan has a step that is not routine".into(),
         ));
     }
-    if p.steps.iter().any(Step::reads) {
+    if !owner_read_grant && p.steps.iter().any(Step::reads) {
         leave::check_reading(p.host, cfg)?;
     }
     let h = host_name(p.host);
@@ -357,7 +361,7 @@ fn admit(
     let mut strict = q.auto;
     let targets = match q.auto {
         false => vec![],
-        true => match preflight(&q.plan, cfg, r, deadline) {
+        true => match preflight(&q.plan, q.owner_read_grant, cfg, r, deadline) {
             Err(Refusal::Owner(why)) => {
                 let Some(target) = leave::rule_for(&q.plan, cfg, r, deadline)? else {
                     return Err(Refusal::Owner(why));
@@ -372,7 +376,7 @@ fn admit(
     };
     let started = json!({
         "approval_id": q.approval_id, "digest": q.digest, "started_at": now(),
-        "auto": q.auto, "targets": targets,
+        "auto": q.auto, "targets": targets, "owner_read_grant":q.owner_read_grant,
     });
     append(&cfg.ledger, &started).map_err(|_| "cannot write the ledger")?;
     Ok((q, strict))
@@ -2836,6 +2840,25 @@ mod tests {
             from: 1,
             lines: 5,
         }
+    }
+
+    #[test]
+    fn access_extended_read_keeps_secret_and_command_checks() {
+        let c = cfg("access");
+        let r = fake(|_| exit(0, "/etc/os-release\nNAME=Example"));
+        let mut p = plan(Host::HomeServer, vec![read("/etc/os-release")]);
+        p.id = "a1".into();
+        let mut req: Value = serde_json::from_str(&request(&p, "a1", true)).unwrap();
+        req["owner_read_grant"] = json!(true);
+        let v = reply(&handle_with(&req.to_string(), &c, &r));
+        assert_eq!(v["steps"][0]["output"], "NAME=Example", "{v}");
+        p.id = "a2".into();
+        p.steps = vec![shell("rm /tmp/x")];
+        let mut req: Value = serde_json::from_str(&request(&p, "a2", true)).unwrap();
+        req["owner_read_grant"] = json!(true);
+        let v = reply(&handle_with(&req.to_string(), &c, &r));
+        assert_ne!(v["ok"], true);
+        assert_eq!(r.calls.borrow().len(), 1);
     }
 
     #[test]

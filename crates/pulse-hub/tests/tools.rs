@@ -513,6 +513,7 @@ fn every_user_action_has_a_wren_tool() {
     ];
     // Reads: Wren reads the same data through typed tools or pulse.query.
     const READS: &[&str] = &[
+        "wren_access", // access.status reports the same owner policy.
         "data_state",
         "hub_status",
         "hub_conflicts",
@@ -701,6 +702,7 @@ fn every_user_action_has_a_wren_tool() {
         .next()
         .unwrap();
     let tools = tools::names();
+    assert!(tools.contains(&"access.status"));
     let mut missing = Vec::new();
     for cmd in list
         .split(',')
@@ -1011,4 +1013,42 @@ fn wren_can_sort_synthetic_payments_and_undo() {
     call(&h, "actions.undo", &json!({"id":result["action_id"]})).unwrap();
     let restored = call(&h, "finance.uncategorised", &json!({})).unwrap();
     assert_eq!(data(&restored).as_array().unwrap().len(), 2);
+}
+
+#[test]
+fn access_ask_changes_need_one_real_answer() {
+    let h = hub("ask-commands");
+    h.store
+        .lock()
+        .unwrap()
+        .set_kv("wren.access.v1", "ask")
+        .unwrap();
+    let r = call(&h, "todos.add", &json!({"title":"pending fixture"})).unwrap();
+    assert_eq!(r["status"], "waiting_for_user");
+    let id = h.store.lock().unwrap().message_history(1).unwrap()[0]["id"]
+        .as_i64()
+        .unwrap();
+    let count = || {
+        call(
+            &h,
+            "pulse.query",
+            &json!({"sql":"SELECT COUNT(*) AS n FROM wren_todos WHERE title='pending fixture'"}),
+        )
+        .unwrap()["data"]["rows"][0]["n"]
+            .as_i64()
+            .unwrap()
+    };
+    assert_eq!(count(), 0);
+    tools::on_answer(&h, id, "done").unwrap();
+    tools::on_answer(&h, id, "done").unwrap();
+    assert_eq!(count(), 1);
+    h.store
+        .lock()
+        .unwrap()
+        .set_kv("wren.access.v1", "bad")
+        .unwrap();
+    assert_eq!(
+        call(&h, "access.status", &json!({})).unwrap()["mode"],
+        "review"
+    );
 }

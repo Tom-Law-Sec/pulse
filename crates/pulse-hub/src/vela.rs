@@ -229,5 +229,7 @@ async fn stop_get(
     h: HeaderMap,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     authed(&a, &h).await?;
-    Ok(Json(serde_json::json!({ "on": hub.stop_flag.exists() })))
+    Ok(Json(
+        serde_json::json!({ "on": hub.stop_flag.exists(), "access": hub.access_status() }),
+    ))
 }

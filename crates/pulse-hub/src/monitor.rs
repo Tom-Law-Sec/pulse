@@ -230,7 +230,11 @@ async fn record_reach(hub: &Hub, host: Host, failed: Option<String>) -> Result<(
 
 /// Runs the fixes the owner saved for these problems. Returns a line about each.
 async fn repair(hub: &Hub, host: Host, new: &[Found]) -> Vec<String> {
-    if !hub.auto_approve || new.is_empty() || hub.stop_flag.exists() {
+    if !hub.auto_approve
+        || !hub.access_mode().automatic()
+        || new.is_empty()
+        || hub.stop_flag.exists()
+    {
         return vec![];
     }
     let rules = ops::saved_fixes(hub).await.unwrap_or_default();
@@ -254,6 +258,9 @@ async fn repair(hub: &Hub, host: Host, new: &[Found]) -> Vec<String> {
         let digest = wren_ops::digest(&p);
         let r = {
             let _one = hub.exec_lock.lock().await;
+            if !hub.access_mode().automatic() {
+                break;
+            }
             ops::execute(&hub.execd, &p, &p.id, &digest, true, hub.exec_timeout).await
         };
         said.push(match failure(&r) {

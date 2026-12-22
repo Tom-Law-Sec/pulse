@@ -8,6 +8,7 @@
 //! the synced schema. Phones read them with `GET /v1/messages` or keep `/v1/messages/stream`
 //! (SSE) open, and answer with `POST /v1/messages/{id}/answer`.
 
+pub mod access;
 pub mod ada;
 pub mod caldav;
 pub mod chat;
@@ -1495,6 +1496,7 @@ pub fn router(hub: Arc<Hub>) -> Router {
         .route("/v1/chat/stream", get(chat::stream_route))
         .route("/v1/approvals/{id}", get(ops::card_route))
         .route("/v1/approvals/{id}/answer", post(ops::answer_route))
+        .route("/v1/ops/access", get(ops::access_get_route))
         .route(
             "/v1/ops/stop",
             get(ops::stop_get_route).post(ops::stop_route),

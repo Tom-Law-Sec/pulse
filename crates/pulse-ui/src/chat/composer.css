@@ -57,3 +57,19 @@
 .options .chip.selected::before { content: "\2713\00a0"; }
 .composer textarea::placeholder { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .composer-note.offline { color: var(--accent-text); }
+
+.access-option {
+  display: grid;
+  gap: 4px;
+  width: 100%;
+  padding: 12px 14px;
+  text-align: left;
+  border-radius: var(--r-md);
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  color: inherit;
+  transition: border-color .16s ease;
+}
+.access-option span { font-size: .88rem; opacity: .8; }
+.access-option[aria-pressed=true] { border-color: var(--accent-text); color: var(--accent-text); }
+.access-option:disabled { opacity: .6; }

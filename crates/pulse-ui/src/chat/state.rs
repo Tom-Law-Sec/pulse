@@ -353,12 +353,15 @@ impl Chat {
     /// Sends a whole request (files, model, tools) to the real Wren; `sent` as in [`Chat::send`].
     pub fn send_request(self, request: SendRequest, sent: impl FnOnce() + 'static) {
         spawn_local(async move {
+            let control = request.text.split_whitespace().next() == Some("/access");
             let r = ipc::call::<_, i64>("wren_send", &json!({ "request": request })).await;
             self.kick.set_value(true); // a feed in backoff catches up now
             match r {
                 Ok(_) => {
                     sent();
-                    self.state.set(WrenState::Thinking);
+                    if !control {
+                        self.state.set(WrenState::Thinking);
+                    }
                 }
                 Err(e) => self.ctx.error(e),
             }
