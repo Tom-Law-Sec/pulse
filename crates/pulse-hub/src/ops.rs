@@ -392,6 +392,11 @@ pub fn spawn_auto(hub: Arc<Hub>) {
     });
 }
 
+/// Wren's words on one line, so that they can't pose as the numbered steps below them.
+fn one_line(s: &str) -> String {
+    s.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
 /// The phone notification: risk, step count and summary, then the first 3 steps as the card
 /// renders them (each cut to 80 characters), then how many more.
 pub fn notice(p: &Plan) -> String {
@@ -401,7 +406,7 @@ pub fn notice(p: &Plan) -> String {
         "{} risk · {n} step{}: {}",
         risk.as_str().unwrap_or("?"),
         if n == 1 { "" } else { "s" },
-        p.summary
+        one_line(&p.summary)
     );
     for (i, st) in short_steps(p).iter().enumerate() {
         match i {
@@ -438,6 +443,12 @@ pub fn shown(row: &ApprovalRow) -> (String, bool) {
             format!("high risk · tool request · open Pulse to see what it would do\n{prompt}");
         return (text.chars().take(SHOWN_CHARS).collect(), false);
     }
+    if row.kind == "hermes_approval" && row.prompt.as_deref().is_some_and(|p| p.ends_with(PLUGIN)) {
+        // Ends like a tool request but isn't named like one: it may be either, so it has to be opened.
+        let prompt = wren_ops::visible(row.prompt.as_deref().unwrap_or_default());
+        let text = format!("high risk · open Pulse to see what this is\n{prompt}");
+        return (text.chars().take(SHOWN_CHARS).collect(), false);
+    }
     let plan = stored_plan(row).filter(|_| row.kind == "plan");
     let full = match (&plan, row.kind.as_str()) {
         (Some(p), _) => {
@@ -446,7 +457,7 @@ pub fn shown(row: &ApprovalRow) -> (String, bool) {
                 "{} risk · {}\n{}",
                 risk.as_str().unwrap_or("?"),
                 host_text(p.host),
-                wren_ops::visible(&p.summary)
+                one_line(&wren_ops::visible(&p.summary))
             );
             for (i, st) in p.steps.iter().enumerate() {
                 t.push_str(&format!("\n{}. {}", i + 1, wren_ops::render(st)));
@@ -471,12 +482,15 @@ pub fn shown(row: &ApprovalRow) -> (String, bool) {
     }
 }
 
+/// How the permission plugin's prompts end.
+const PLUGIN: &str = " (plugin approval rule)";
+
 /// A card from Hermes's permission plugin, `<tool> (plugin approval rule)`: the rule `from_plugin`
 /// in `pulse-ui` uses. Only a lone tool name counts, so a shell command keeps its warning.
 fn from_plugin(row: &ApprovalRow) -> bool {
     row.kind == "hermes_approval"
         && (row.prompt.as_deref())
-            .and_then(|p| p.strip_suffix(" (plugin approval rule)"))
+            .and_then(|p| p.strip_suffix(PLUGIN))
             .is_some_and(|t| {
                 !t.is_empty()
                     && t.chars()
@@ -915,6 +929,12 @@ pub(crate) async fn answer_inner(
             ));
         }
         ("approve" | "deny", _) => {}
+        ("detail", _) if chat::is_command(text) => {
+            return Err(err(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "Send a command in the chat. As an answer to a card it would do nothing.",
+            ));
+        }
         ("detail", _) => chat::check(text).map_err(|m| err(StatusCode::UNPROCESSABLE_ENTITY, m))?,
         _ => {
             return Err(err(

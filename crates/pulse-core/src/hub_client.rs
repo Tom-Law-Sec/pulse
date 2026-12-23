@@ -23,14 +23,14 @@ const PULLED: &str = "sync.pulled";
 
 #[derive(Debug, thiserror::Error, PartialEq)]
 pub enum HubError {
-    /// No answer at all: no route, a timeout or a broken link.
+    /// No connection: nothing was sent.
     #[error("No answer from your server. Check that NetBird is connected on this phone.")]
     Offline,
     /// The server answered that nothing listens on the hub's port.
     #[error("Your server is up, but Wren's hub isn't running on it.")]
     Down,
-    /// Connected, but the answer didn't come in time.
-    #[error("Your server took too long to answer. Pulse will try again.")]
+    /// Connected, but no complete answer came. What was asked may have been done.
+    #[error("Your server didn't finish its answer. Pulse will try again.")]
     Slow,
     #[error("This phone is no longer paired with the hub. Pair it again.")]
     Auth,
@@ -373,13 +373,13 @@ fn classify(e: reqwest::Error) -> HubError {
     if is_refused(&e) {
         return HubError::Down;
     }
-    if e.is_timeout() && !e.is_connect() {
-        return HubError::Slow;
-    }
     if let Some(s) = e.status() {
         return HubError::Http(s.as_u16());
     }
-    HubError::Offline
+    match e.is_connect() {
+        true => HubError::Offline,
+        false => HubError::Slow,
+    }
 }
 
 impl HubClient {
@@ -920,6 +920,18 @@ mod tests {
             classify(c.get(&url).send().await.unwrap_err())
         };
         assert_eq!(get().await, HubError::Slow);
+        // The link breaks after the request went out: it may have been carried out.
+        let taken = l.try_clone().unwrap();
+        let cut = std::thread::spawn(move || {
+            use std::io::Read;
+            // The first connection is the one above that never got its answer.
+            for _ in 0..2 {
+                let (mut c, _) = taken.accept().unwrap();
+                let _ = c.read(&mut [0; 512]);
+            }
+        });
+        assert_eq!(get().await, HubError::Slow);
+        cut.join().unwrap();
         drop(l);
         // Windows retries a refused connection for longer than the limit for connecting.
         assert!(matches!(get().await, HubError::Down | HubError::Offline));

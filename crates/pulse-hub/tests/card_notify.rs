@@ -257,11 +257,19 @@ async fn a_plugin_card_is_not_called_sandboxed_or_approvable() {
     let why = r.text().await.unwrap();
     assert!(why.contains("Open"), "{why}");
     assert_eq!(state(&e, &row.id), "pending");
-    // A shell command stays a sandbox prompt, whatever words it ends in.
-    for cmd in ["ls -la", "rm -rf x (plugin approval rule)"] {
-        let (text, approvable) = ops::shown(&file(cmd));
+    let (text, approvable) = ops::shown(&file("ls -la"));
+    assert!(
+        approvable && text.contains("runs in Wren's sandbox"),
+        "{text}"
+    );
+    // Ends like a tool request, but no tool is called that: no claim, and it has to be opened.
+    for odd in [
+        "rm -rf x (plugin approval rule)",
+        "my tool! (plugin approval rule)",
+    ] {
+        let (text, approvable) = ops::shown(&file(odd));
         assert!(
-            approvable && text.contains("runs in Wren's sandbox"),
+            !approvable && !text.contains("sandbox") && text.contains(odd),
             "{text}"
         );
     }

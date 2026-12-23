@@ -138,6 +138,11 @@ pub trait Runner {
         let _ = cap;
         self.run(argv, limit)
     }
+    /// The same, with `input` on its standard input.
+    fn run_with(&self, argv: &[String], limit: Duration, input: String) -> Run {
+        let _ = input;
+        self.run(argv, limit)
+    }
 }
 
 #[derive(Deserialize)]
@@ -1206,10 +1211,13 @@ fn resolve_unit(
 
 /// Runs the steps in order; stops at the first failure, when the stop flag appears, or at the
 /// plan's time limit.
+/// `auto`: the steps are held to the automatic rules. `unseen`: nobody tapped this run, which is also
+/// true of a saved fix, whose steps the owner approved once.
 fn run_plan(
     id: &str,
     p: &Plan,
     auto: bool,
+    unseen: bool,
     cfg: &Config,
     r: &dyn Runner,
     deadline: Instant,
@@ -1293,7 +1301,14 @@ fn run_plan(
         if limit.is_zero() {
             return fail(steps, "plan time limit");
         }
-        let mut out = r.run(&on_host(argv, p.host, cfg, limit, false), limit);
+        let mut out = match s {
+            Step::Shell { command }
+                if unseen && wren_ops::free_text(command) && wren_ops::read_only_shell(command) =>
+            {
+                read_logs(command, p.host, cfg, r, limit)
+            }
+            _ => r.run(&on_host(argv, p.host, cfg, limit, false), limit),
+        };
         if let Step::Shell { command } = s
             && wren_ops::ends_in_grep(command)
             && out.exit == Some(1)
@@ -1316,9 +1331,45 @@ fn run_plan(
     json!({ "ok": fine, "steps": steps })
 }
 
+/// An automatic command that can show a secret. Its filters get the text with secrets already hidden:
+/// after `grep -o` or `tail -c` a secret has lost its name and passes as ordinary text, and counting
+/// matches would let someone guess it. The filters only read their input, so they run here.
+fn read_logs(command: &str, host: Host, cfg: &Config, r: &dyn Runner, limit: Duration) -> Run {
+    let started = Instant::now();
+    let sh = |c: &str| -> Vec<String> { ["/bin/sh", "-c", c].map(String::from).into() };
+    let Some((source, filters)) = command.split_once('|') else {
+        return r.run(&on_host(sh(command), host, cfg, limit, false), limit);
+    };
+    let argv = on_host(sh(source), host, cfg, limit, false);
+    let mut out = r.run_long(&argv, limit, wren_ops::MAX_FILE);
+    if out.truncated {
+        return Run {
+            exit: Some(1),
+            output:
+                "That is more than 4 MB of log. Narrow it down, for example with -n or --since."
+                    .into(),
+            ..Run::default()
+        };
+    }
+    let text = wren_ops::redact(&out.output);
+    // The status of a stopped unit (3) is an answer like any other.
+    let status = source.trim_start().starts_with("systemctl status ") && out.exit == Some(3);
+    if out.timed_out || !(out.exit == Some(0) || status) {
+        let end = text.floor_char_boundary(OUTPUT_CAP);
+        out.truncated = end < text.len();
+        out.output = match text.trim().is_empty() {
+            true => "The command before the filter failed and said nothing.".into(),
+            false => text[..end].into(),
+        };
+        return out;
+    }
+    let left = limit.saturating_sub(started.elapsed());
+    r.run_with(&sh(filters), left, text)
+}
+
 /// A read-only command whose exit code is the answer, not a failure: `systemctl status` or
-/// `is-active` of a stopped unit (3) in a plan that only looks, and a `grep` that matched nothing
-/// (1; `-c` prints 0).
+/// `is-active` of a stopped unit (3) or a count of nothing (`grep -c`: 1, prints 0) in a plan that
+/// only looks, and a `grep` that matched nothing (1).
 fn answered(command: &str, out: &Run, looks: bool) -> bool {
     if !wren_ops::read_only_shell(command) {
         return false;
@@ -1333,25 +1384,8 @@ fn answered(command: &str, out: &Run, looks: bool) -> bool {
                 && !command.contains('|')
         }
         Some(1) => {
-            wren_ops::ends_in_grep(command) && matches!(out.output.trim(), "0" | "(no match)")
-        }
-        _ => false,
-    }
-}
-
-/// Output that repeats what programs wrote or were started with, where a secret can turn up. Tables
-/// such as `docker ps` are left alone: hiding a part of a row would lose the container's state.
-fn free_text(s: &Step) -> bool {
-    match s {
-        Step::Logs { .. } => true,
-        Step::Shell { command } => {
-            let mut words = command.split_whitespace();
-            matches!(
-                (words.next(), words.next()),
-                (Some("journalctl" | "ps"), _)
-                    | (Some("docker"), Some("logs"))
-                    | (Some("systemctl"), Some("status"))
-            )
+            let said = out.output.trim();
+            wren_ops::ends_in_grep(command) && (said == "(no match)" || looks && said == "0")
         }
         _ => false,
     }
@@ -1407,14 +1441,35 @@ pub fn handle_with(req: &str, cfg: &Config, r: &dyn Runner) -> String {
                 .to_string();
         }
     };
-    let mut reply = run_plan(&q.approval_id, &q.plan, strict, cfg, r, deadline);
+    let mut reply = run_plan(&q.approval_id, &q.plan, strict, q.auto, cfg, r, deadline);
     // Nobody sees an automatic run's output before the model does.
     if q.auto {
         let done = reply["steps"].as_array_mut().into_iter().flatten();
-        for (v, _) in done.zip(&q.plan.steps).filter(|(_, s)| free_text(s)) {
-            if let Some(out) = v["output"].as_str() {
-                v["output"] = json!(wren_ops::redact(out));
-            }
+        for (v, s) in done.zip(&q.plan.steps) {
+            let Some(out) = v["output"].as_str() else {
+                continue;
+            };
+            let clean = match s {
+                Step::Logs { .. }
+                | Step::RestartUnit { .. }
+                | Step::RestartContainer { .. }
+                | Step::UpdateContainer { .. } => wren_ops::redact(out),
+                // A saved fix may hold any command. Its own filters could cut a secret up first.
+                // A saved fix may hold any command, and `cut`, `awk` or `grep -o` in it can take a
+                // secret out of its line. Nobody is watching, so none of what it printed is passed on.
+                Step::Shell { command } if !wren_ops::read_only_shell(command) => {
+                    match out.trim().is_empty() {
+                        true => continue,
+                        false => {
+                            "[hidden: nobody approved this run, and its output can hold a secret]"
+                                .into()
+                        }
+                    }
+                }
+                Step::Shell { command } if wren_ops::free_text(command) => wren_ops::redact(out),
+                _ => continue,
+            };
+            v["output"] = json!(clean);
         }
     }
     reply["proto"] = json!(wren_ops::PROTO);
@@ -1469,98 +1524,112 @@ impl Runner for System {
     }
 
     fn run_long(&self, argv: &[String], limit: Duration, cap: usize) -> Run {
-        use std::io::Read;
-        use std::os::unix::process::CommandExt;
-        use std::process::{Command, Stdio};
-        use std::sync::{Arc, Mutex, mpsc};
-        use std::time::Instant;
+        run_real(argv, limit, cap, None)
+    }
 
-        const GRACE: Duration = Duration::from_secs(2);
-        let failed = |e: std::io::Error| Run {
-            output: format!("could not start {}: {e}", argv[0]),
-            ..Run::default()
-        };
-        let (mut rd, wr) = match std::io::pipe() {
-            Ok(p) => p,
-            Err(e) => return failed(e),
-        };
-        let wr2 = match wr.try_clone() {
-            Ok(w) => w,
-            Err(e) => return failed(e),
-        };
-        let mut cmd = Command::new(&argv[0]);
-        cmd.args(&argv[1..])
-            .stdin(Stdio::null())
-            .stdout(wr)
-            .stderr(wr2)
-            .process_group(0)
-            .env_remove("LISTEN_FDS")
-            .env_remove("LISTEN_PID")
-            .env_remove("LISTEN_FDNAMES");
-        let spawned = cmd.spawn();
-        drop(cmd); // it holds the pipe's write ends: the reader sees EOF only once they close
-        let mut child = match spawned {
-            Ok(c) => c,
-            Err(e) => return failed(e),
-        };
-        let pgid = child.id() as i32;
+    fn run_with(&self, argv: &[String], limit: Duration, input: String) -> Run {
+        run_real(argv, limit, OUTPUT_CAP, Some(input))
+    }
+}
 
-        let buf = Arc::new(Mutex::new((Vec::new(), false)));
-        let (tx, done) = mpsc::channel();
-        let b = buf.clone();
-        std::thread::spawn(move || {
-            let mut chunk = [0u8; 8192];
-            // Keep draining past the cap, or a chatty command blocks on a full pipe.
-            while let Ok(n @ 1..) = rd.read(&mut chunk) {
-                let mut g = b.lock().unwrap_or_else(|e| e.into_inner());
-                let room = cap - g.0.len();
-                g.1 |= n > room;
-                g.0.extend_from_slice(&chunk[..n.min(room)]);
+#[cfg(unix)]
+fn run_real(argv: &[String], limit: Duration, cap: usize, input: Option<String>) -> Run {
+    use std::io::{Read, Write};
+    use std::os::unix::process::CommandExt;
+    use std::process::{Command, Stdio};
+    use std::sync::{Arc, Mutex, mpsc};
+    use std::time::Instant;
+
+    const GRACE: Duration = Duration::from_secs(2);
+    let failed = |e: std::io::Error| Run {
+        output: format!("could not start {}: {e}", argv[0]),
+        ..Run::default()
+    };
+    let (mut rd, wr) = match std::io::pipe() {
+        Ok(p) => p,
+        Err(e) => return failed(e),
+    };
+    let wr2 = match wr.try_clone() {
+        Ok(w) => w,
+        Err(e) => return failed(e),
+    };
+    let mut cmd = Command::new(&argv[0]);
+    cmd.args(&argv[1..])
+        .stdin(match input {
+            Some(_) => Stdio::piped(),
+            None => Stdio::null(),
+        })
+        .stdout(wr)
+        .stderr(wr2)
+        .process_group(0)
+        .env_remove("LISTEN_FDS")
+        .env_remove("LISTEN_PID")
+        .env_remove("LISTEN_FDNAMES");
+    let spawned = cmd.spawn();
+    drop(cmd); // it holds the pipe's write ends: the reader sees EOF only once they close
+    let mut child = match spawned {
+        Ok(c) => c,
+        Err(e) => return failed(e),
+    };
+    let pgid = child.id() as i32;
+    if let (Some(mut to), Some(text)) = (child.stdin.take(), input) {
+        // A filter such as `head` may stop reading early: that is not an error.
+        std::thread::spawn(move || drop(to.write_all(text.as_bytes())));
+    }
+
+    let buf = Arc::new(Mutex::new((Vec::new(), false)));
+    let (tx, done) = mpsc::channel();
+    let b = buf.clone();
+    std::thread::spawn(move || {
+        let mut chunk = [0u8; 8192];
+        // Keep draining past the cap, or a chatty command blocks on a full pipe.
+        while let Ok(n @ 1..) = rd.read(&mut chunk) {
+            let mut g = b.lock().unwrap_or_else(|e| e.into_inner());
+            let room = cap - g.0.len();
+            g.1 |= n > room;
+            g.0.extend_from_slice(&chunk[..n.min(room)]);
+        }
+        let _ = tx.send(());
+    });
+
+    let deadline = Instant::now() + limit;
+    let mut timed_out = false;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(s)) => break Some(s),
+            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(20)),
+            Ok(None) => {
+                timed_out = true;
+                kill_group(pgid); // before reaping, so the group id cannot be reused yet
+                break child.wait().ok();
             }
-            let _ = tx.send(());
-        });
-
-        let deadline = Instant::now() + limit;
-        let mut timed_out = false;
-        let status = loop {
-            match child.try_wait() {
-                Ok(Some(s)) => break Some(s),
-                Ok(None) if Instant::now() < deadline => {
-                    std::thread::sleep(Duration::from_millis(20))
-                }
-                Ok(None) => {
-                    timed_out = true;
-                    kill_group(pgid); // before reaping, so the group id cannot be reused yet
-                    break child.wait().ok();
-                }
-                Err(_) => {
-                    kill_group(pgid);
-                    break child.wait().ok();
-                }
+            Err(_) => {
+                kill_group(pgid);
+                break child.wait().ok();
             }
-        };
-        // Leftover background processes keep the pipe open: kill them if output has not ended.
-        if done.recv_timeout(GRACE).is_err() {
-            kill_group(pgid);
-            // shortcut: a process that left the group (setsid) can hold the pipe forever and leaks the reader thread; fine for a one-request-at-a-time daemon, revisit if plans start daemons.
-            let _ = done.recv_timeout(GRACE);
         }
-        let (bytes, mut truncated) =
-            std::mem::take(&mut *buf.lock().unwrap_or_else(|e| e.into_inner()));
-        let mut output = String::from_utf8_lossy(&bytes).into_owned();
-        // Lossy decoding can grow the text; cut back on a char boundary.
-        let mut end = output.len().min(cap);
-        while !output.is_char_boundary(end) {
-            end -= 1;
-        }
-        truncated |= end < output.len();
-        output.truncate(end);
-        Run {
-            exit: status.and_then(|s| s.code()),
-            output,
-            truncated,
-            timed_out,
-        }
+    };
+    // Leftover background processes keep the pipe open: kill them if output has not ended.
+    if done.recv_timeout(GRACE).is_err() {
+        kill_group(pgid);
+        // shortcut: a process that left the group (setsid) can hold the pipe forever and leaks the reader thread; fine for a one-request-at-a-time daemon, revisit if plans start daemons.
+        let _ = done.recv_timeout(GRACE);
+    }
+    let (bytes, mut truncated) =
+        std::mem::take(&mut *buf.lock().unwrap_or_else(|e| e.into_inner()));
+    let mut output = String::from_utf8_lossy(&bytes).into_owned();
+    // Lossy decoding can grow the text; cut back on a char boundary.
+    let mut end = output.len().min(cap);
+    while !output.is_char_boundary(end) {
+        end -= 1;
+    }
+    truncated |= end < output.len();
+    output.truncate(end);
+    Run {
+        exit: status.and_then(|s| s.code()),
+        output,
+        truncated,
+        timed_out,
     }
 }
 
@@ -2875,7 +2944,8 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn output_is_capped_and_timeout_kills() {
-        let c = cfg("real");
+        let mut c = cfg("capped");
+        c.step_timeout = Duration::from_secs(4); // 1 s was too little on a busy machine
         let p = plan(
             Host::HomeServer,
             vec![shell("yes | head -c 100000"), shell("sleep 400")],
@@ -3006,6 +3076,54 @@ mod tests {
         assert_eq!(reply(&handle_with(q, &c, &r))["ok"], true);
         assert_eq!(rules(), json!([]));
         assert_eq!(go(&c, &r, h, fix(), "f10", true)["needs_owner"], true);
+    }
+
+    /// The owner approved the steps of a saved fix once, but nobody sees what a later run prints.
+    #[test]
+    fn a_saved_fix_does_not_show_secrets_either() {
+        let c = cfg("rule-secrets");
+        let fix = || {
+            vec![
+                shell("rm -f /run/x.lock"),
+                shell("docker logs web | grep -o ........"),
+                shell("docker logs web | awk 1"),
+                shell("cut -c13- /etc/web.conf"),
+                shell("cat /etc/web.conf"),
+                unit("sonarr"),
+            ]
+        };
+        let mut all = fix();
+        all.push(Step::AutoFix {
+            target: "sonarr.service".into(),
+            steps: fix(),
+        });
+        let sick = std::cell::Cell::new(false);
+        let r = fake(
+            |a| match (is_show(a), a.iter().any(|x| x == "ActiveState")) {
+                (_, true) if sick.get() => exit(0, "ActiveState=failed\nSubState=failed\n"),
+                (_, true) => exit(0, "ActiveState=active\nSubState=running\nResult=success\n"),
+                (true, _) => exit(0, &show("sonarr.service")),
+                _ => exit(0, "DB_PASSWORD=hunter2"),
+            },
+        );
+        assert_eq!(go(&c, &r, Host::HomeServer, all, "s1", false)["ok"], true);
+        sick.set(true);
+        r.calls.borrow_mut().clear();
+        let v = go(&c, &r, Host::HomeServer, fix(), "s2", true);
+        assert_eq!(v["ok"], true, "{v}");
+        assert!(!v.to_string().contains("hunter2"), "{v}");
+        // The log is read on its own, and its filter is a second command.
+        let calls = r.calls.borrow();
+        let ran = |c: &str| {
+            calls
+                .iter()
+                .any(|a| a.last().is_some_and(|l| l.trim() == c))
+        };
+        assert!(
+            ran("docker logs web") && ran("grep -o ........"),
+            "{calls:?}"
+        );
+        assert!(!ran("docker logs web | grep -o ........"));
     }
 
     #[test]
@@ -3144,6 +3262,97 @@ mod tests {
             true,
         );
         assert_eq!(v["ok"], true, "{v}");
+    }
+
+    /// Filters see text whose secrets are hidden already, whatever they cut out or count.
+    #[cfg(unix)]
+    #[test]
+    fn filters_cannot_get_at_a_secret() {
+        let c = cfg("filters");
+        let log = "printf 'start\\nDB_PASSWORD=hunter2\\nstop\\n'";
+        let run = |f: &str| {
+            read_logs(
+                &format!("{log} |{f}"),
+                Host::HomeServer,
+                &c,
+                &System,
+                Duration::from_secs(5),
+            )
+        };
+        for f in [
+            "grep -o ........",
+            "grep -oE =.+",
+            "tail -c 14",
+            "head -c 24",
+            "grep hunter",
+            "grep -c =h",
+        ] {
+            let out = run(f);
+            assert!(
+                !out.output.contains("hunt") && !out.output.contains("er2"),
+                "{f}: {out:?}"
+            );
+        }
+        assert_eq!(run("grep -c hunter").output.trim(), "0");
+        assert_eq!(run("grep -c st").output.trim(), "2");
+        let failed = read_logs(
+            "echo gone >&2; false | grep x",
+            Host::HomeServer,
+            &c,
+            &System,
+            Duration::from_secs(5),
+        );
+        assert_eq!((failed.exit, failed.output.trim()), (Some(1), "gone"));
+    }
+
+    #[test]
+    fn a_failed_log_source_fails_the_step() {
+        let r = fake(|a| match a[2].starts_with("docker logs") {
+            true => exit(1, "No such container: nosuch"),
+            false => exit(1, ""),
+        });
+        for cmd in [
+            "docker logs nosuch | grep timeout",
+            "docker logs nosuch | grep -c timeout",
+        ] {
+            let v = go(
+                &cfg("nosuch"),
+                &r,
+                Host::HomeServer,
+                vec![shell(cmd)],
+                "n1",
+                true,
+            );
+            assert_eq!(v["ok"], false, "{v}");
+            assert!(
+                v["steps"][0]["output"]
+                    .as_str()
+                    .unwrap()
+                    .contains("No such container")
+            );
+        }
+    }
+
+    #[test]
+    fn a_count_of_nothing_after_a_repair_fails_the_plan() {
+        let c = cfg("count");
+        let r = fake(|a| {
+            if a[2].contains("grep") {
+                exit(1, "0")
+            } else {
+                exit(0, "x")
+            }
+        });
+        let count = || shell("docker ps | grep -c web");
+        let steps = vec![shell("systemctl daemon-reload"), count()];
+        assert_eq!(
+            go(&c, &r, Host::HomeServer, steps, "c1", false)["ok"],
+            false
+        );
+        assert_eq!(
+            go(&c, &r, Host::HomeServer, vec![count()], "c2", false)["ok"],
+            true
+        );
     }
 
     /// A container called "token-…" must stay visible to the monitor, state and all.

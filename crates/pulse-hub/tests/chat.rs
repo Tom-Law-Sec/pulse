@@ -819,6 +819,7 @@ async fn regenerate_never_sends_a_command_to_wren() {
         .unwrap();
     wait(&e.hub, |l| of(l, "wren").iter().any(|w| w.done)).await;
     assert_eq!(send(&e, "/stop").await.status(), 202);
+    assert_eq!(send(&e, "/Access\nask").await.status(), 202);
     let regenerate = |body: Value| {
         reqwest::Client::new()
             .post(format!("{}/v1/chat/regenerate", e.url))
@@ -836,7 +837,9 @@ async fn regenerate_never_sends_a_command_to_wren() {
     wait(&e.hub, |_| m.starts.lock().unwrap().len() == 2).await;
     let input = m.starts.lock().unwrap()[1]["input"].to_string();
     assert!(
-        input.contains("one") && !input.contains("/stop\""),
+        input.contains("one")
+            && !input.contains("/stop\"")
+            && !input.to_lowercase().contains("access"),
         "{input}"
     );
 }

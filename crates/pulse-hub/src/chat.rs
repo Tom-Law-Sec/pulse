@@ -1085,11 +1085,20 @@ fn unprocessable(msg: &str) -> ApiError {
 /// What `/v1/chat/send` handles itself; clients read it to tell what this hub knows.
 pub(crate) const COMMANDS: [&str; 3] = ["access", "stop", "emergency-stop"];
 
-/// The name when a message opens like a command: `/`, then only lowercase letters or hyphens.
-fn command(text: &str) -> Option<&str> {
+/// The command a message opens with, however a phone's keyboard wrote it: `/Stop.` and
+/// `/emergency_stop` count, because a stop that is taken for a message stops nothing. A path such as
+/// `/etc/hosts` is ordinary text.
+fn command(text: &str) -> Option<String> {
     let name = text.split_whitespace().next()?.strip_prefix('/')?;
-    let plain = name.bytes().all(|b| b.is_ascii_lowercase() || b == b'-');
-    (!name.is_empty() && plain).then_some(name)
+    let name = name.trim_end_matches(['.', ',', '!', '?', ':', ';']);
+    let plain = |b: u8| b.is_ascii_alphabetic() || b == b'-' || b == b'_';
+    (!name.is_empty() && name.bytes().all(plain))
+        .then(|| name.to_ascii_lowercase().replace('_', "-"))
+}
+
+/// Text that is one of the hub's own commands, wherever it was typed.
+pub(crate) fn is_command(text: &str) -> bool {
+    command(text).is_some_and(|c| COMMANDS.contains(&c.as_str()))
 }
 
 pub(crate) async fn send_inner(
@@ -1113,9 +1122,16 @@ pub(crate) async fn send_inner(
     }
     existing(&*hub.store.lock().map_err(internal)?, &r.conversation_id)?;
     if let Some(name) = command(&r.text) {
-        let text = r.text.trim();
-        let alone = text.strip_prefix('/') == Some(name);
-        if name != "access" && !(alone && COMMANDS.contains(&name)) {
+        // Written the plain way from here on, also in the log.
+        let rest = r
+            .text
+            .split_whitespace()
+            .skip(1)
+            .map(str::to_ascii_lowercase);
+        let words: Vec<String> = [format!("/{name}")].into_iter().chain(rest).collect();
+        let text = words.join(" ");
+        let known = COMMANDS.contains(&name.as_str());
+        if name != "access" && !(words.len() == 1 && known) {
             return Err(unprocessable(&format!(
                 "/{name} isn't a command here. To send it as a message, put a word before it."
             )));
@@ -1124,12 +1140,12 @@ pub(crate) async fn send_inner(
             return Err(unprocessable(&format!("Send /{name} on its own.")));
         }
         let conversation = &r.conversation_id;
-        let id = match name {
+        let id = match name.as_str() {
             "access" => hub
-                .access_command(who, text, conversation)
+                .access_command(who, &text, conversation)
                 .map_err(|e| unprocessable(&e))?,
             _ => {
-                let said = match name {
+                let said = match name.as_str() {
                     "stop" => match configured(hub)?.stop(conversation).await.map_err(refused)? {
                         true => "Stopped.",
                         false => "Nothing was running.",
@@ -1141,7 +1157,7 @@ pub(crate) async fn send_inner(
                     }
                 };
                 let s = hub.store.lock().map_err(internal)?;
-                hub.log_command(&s, conversation, text, said)
+                hub.log_command(&s, conversation, &text, said)
                     .map_err(internal)?
             }
         };
@@ -1173,7 +1189,7 @@ async fn regenerate_route(
     let chat = configured(&hub)?;
     if let Some(t) = &b.text {
         check(t).map_err(unprocessable)?;
-        if command(t).is_some_and(|c| COMMANDS.contains(&c)) {
+        if is_command(t) {
             return Err(unprocessable("Send a command as a new message."));
         }
     }

@@ -16,7 +16,7 @@ Connect Android and the server to the same private VPN, such as NetBird or Tails
 ## Install
 
 ```sh
-git clone --branch v0.1.9 --depth 1 https://github.com/Tom-Law-Sec/pulse.git
+git clone --branch v0.1.10 --depth 1 https://github.com/Tom-Law-Sec/pulse.git
 cd pulse
 python3 scripts/pulse-server check
 python3 scripts/pulse-server install

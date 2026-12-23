@@ -1805,12 +1805,22 @@ async fn slash_commands_are_handled_by_the_hub() {
         ("system", "Nothing was running.")
     );
 
-    // Only ever on.
-    for _ in 0..2 {
-        let r = send(json!({ "text": " /emergency-stop " })).await.unwrap();
+    // Only ever on, and however a phone's keyboard writes it.
+    for text in ["/Emergency_Stop.", " /emergency-stop "] {
+        let r = send(json!({ "text": text })).await.unwrap();
         assert_eq!(r.status(), 202);
         assert!(e.dir.join("stop").exists());
+        assert_eq!(
+            log(&e.hub)
+                .iter()
+                .rfind(|x| x.role == "owner")
+                .unwrap()
+                .text,
+            "/emergency-stop"
+        );
     }
+    let r = send(json!({ "text": "/etc" })).await.unwrap();
+    assert_eq!(r.status(), 422);
     let l = log(&e.hub);
     assert_eq!(l.len(), 6);
     assert_eq!(
@@ -2025,4 +2035,45 @@ async fn a_dotted_ping_waits_for_a_tap() {
     assert_eq!(log(&e.hub).iter().filter(|x| x.role == "card").count(), 1);
     let rules = json!({"rules": true});
     assert!(seen.lock().unwrap().iter().all(|q| *q == rules), "{seen:?}");
+}
+
+/// A stop typed as the answer to a card would reach Wren as words and stop nothing.
+#[tokio::test]
+async fn a_command_is_not_taken_as_an_answer() {
+    let e = env().await;
+    let id = {
+        let s = e.hub.store.lock().unwrap();
+        s.add_approval(
+            "hermes_clarify",
+            None,
+            Some("r"),
+            Some("Which disk?"),
+            "Which disk?",
+            None,
+        )
+        .unwrap()
+    };
+    let answer = |text: &str| {
+        reqwest::Client::new()
+            .post(format!("{}/v1/approvals/{id}/answer", e.url))
+            .bearer_auth(&e.token)
+            .json(&json!({ "choice": "detail", "text": text }))
+            .send()
+    };
+    for text in ["/stop", "/Emergency-stop!"] {
+        let r = answer(text).await.unwrap();
+        assert_eq!(r.status(), 422, "{text}");
+        assert!(r.text().await.unwrap().contains("in the chat"));
+    }
+    assert_eq!(
+        e.hub
+            .store
+            .lock()
+            .unwrap()
+            .approval(&id)
+            .unwrap()
+            .unwrap()
+            .state,
+        "pending"
+    );
 }

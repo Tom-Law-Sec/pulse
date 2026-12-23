@@ -35,13 +35,21 @@ class WrenReceiver : BroadcastReceiver() {
     Thread {
       try {
         val token = WrenNotify.token(ctx)
-        val ok = token != null &&
-          JSONObject(WrenBridge.answer(WrenNotify.dataDir(ctx), token, m.id, what, reply)).optBoolean("ok")
+        val r = if (token == null) JSONObject().put("err", "auth")
+          else JSONObject(WrenBridge.answer(WrenNotify.dataDir(ctx), token, m.id, what, reply))
         when {
           // shortcut: a failed answer is not queued; the buttons stay so it can be retried.
-          !ok -> {
-            val failed = "(Couldn't reach Wren's hub. Try again.)"
-            WrenNotify.post(ctx, m, if (reply == null) failed else "Not sent: $reply\n$failed", retry = true)
+          !r.optBoolean("ok") -> {
+            val err = r.optString("err")
+            val why = when (err) {
+              "unsure" -> "(Wren's hub didn't answer. It may have arrived: check in Pulse.)"
+              "auth" -> "(Pulse is no longer paired with the hub. Open Pulse.)"
+              "pin" -> "(The hub's certificate changed. Nothing was sent. Open Pulse.)"
+              "offline" -> "(Couldn't reach Wren's hub. Try again.)"
+              else -> "(The hub could not take that. Open Pulse.)"
+            }
+            val sent = if (err == "unsure") "Maybe sent" else "Not sent"
+            WrenNotify.post(ctx, m, if (reply == null) why else "$sent: $reply\n$why", retry = true)
           }
           what == "reply" -> WrenNotify.post(ctx, m, reply)
           what == "snooze" -> {

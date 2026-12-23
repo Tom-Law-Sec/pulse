@@ -106,6 +106,10 @@ class WrenService : Service() {
       val token = WrenNotify.token(this)
       if (token == null || !WrenBridge.paired(dir)) break
       val r = JSONObject(WrenBridge.listen(dir, token, WrenNotify.lastId(this)))
+      if (!running) { // stopped while the stream was opening: leave neither it nor a status behind
+        WrenBridge.stop()
+        break
+      }
       if (r.optBoolean("ok")) {
         status("Connected")
         backoff = 5_000L

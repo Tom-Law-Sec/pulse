@@ -7,6 +7,7 @@ import android.graphics.Color
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.SystemClock
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
@@ -28,6 +29,7 @@ import androidx.core.view.WindowInsetsCompat
 class NotebookActivity : ComponentActivity() {
   private var web: WebView? = null
   private var blocked: AlertDialog? = null
+  private var closedAt = 0L
   private var pending: ValueCallback<Array<Uri>>? = null
   private val pick = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { r ->
     pending?.onReceiveValue(WebChromeClient.FileChooserParams.parseResult(r.resultCode, r.data))
@@ -120,12 +122,16 @@ class NotebookActivity : ComponentActivity() {
 
   private fun tellBlocked(url: Uri) {
     if (isFinishing || blocked?.isShowing == true) return
-    blocked = AlertDialog.Builder(this)
+    // A page that keeps trying must not trap the owner in dialogs.
+    if (closedAt != 0L && SystemClock.elapsedRealtime() - closedAt < 30_000) return
+    val dialog = AlertDialog.Builder(this)
       .setTitle("Page blocked")
-      .setMessage("The notebook tried to go to ${url.host}. Only the notebook's own address opens here.")
-      .setPositiveButton("Open in browser") { _, _ -> openOutside(url) }
-      .setNegativeButton("Cancel", null)
-      .show()
+      .setMessage("The notebook tried to go to ${url.scheme}://${url.host}. Only the notebook's own address opens here.")
+      .setNegativeButton("Close", null)
+      .setOnDismissListener { closedAt = SystemClock.elapsedRealtime() }
+    // Not for http: the address would go out unencrypted.
+    if (url.scheme == "https") dialog.setPositiveButton("Open in browser") { _, _ -> openOutside(url) }
+    blocked = dialog.show()
   }
 
   override fun onDestroy() {

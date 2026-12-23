@@ -29,7 +29,8 @@ fn err(e: HubError) -> Value {
     let kind = match e {
         HubError::Auth => "auth",
         HubError::Pin => "pin",
-        HubError::Offline | HubError::Down | HubError::Slow => "offline",
+        HubError::Offline | HubError::Down => "offline",
+        HubError::Slow => "unsure", // it went out; the answer didn't come back
         HubError::Http(_) | HubError::Invalid(_) | HubError::Said(..) | HubError::Conflict(_) => {
             "hub"
         }
@@ -405,5 +406,7 @@ mod tests {
             (Some("refused"), Some("Emergency stop is on"))
         );
         assert_eq!(r(HubError::Offline)["err"], "offline");
+        // Never "nothing was sent" about a request that may have arrived.
+        assert_eq!(r(HubError::Slow)["err"], "unsure");
     }
 }

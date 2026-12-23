@@ -1501,6 +1501,20 @@ async fn phone_auth(
     }
 }
 
+/// For a route that takes a body without a token: all of it has to arrive within `limit`, or a few
+/// stalled requests could keep the phone out.
+async fn in_time(
+    limit: Duration,
+    req: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> axum::response::Response {
+    use axum::response::IntoResponse;
+    match tokio::time::timeout(limit, next.run(req)).await {
+        Ok(r) => r,
+        Err(_) => err(StatusCode::REQUEST_TIMEOUT, "too slow").into_response(),
+    }
+}
+
 pub fn router(hub: Arc<Hub>) -> Router {
     // Every route that takes a body sits behind the layer, so none is read without a token.
     let authed = chat_routes()
@@ -1516,7 +1530,14 @@ pub fn router(hub: Arc<Hub>) -> Router {
         ));
     Router::new()
         .merge(authed)
-        .route("/v1/pair", post(pair).layer(DefaultBodyLimit::max(2048)))
+        .route(
+            "/v1/pair",
+            post(pair)
+                .layer(DefaultBodyLimit::max(2048))
+                .layer(axum::middleware::from_fn(|req, next| {
+                    in_time(HEADER_TIMEOUT, req, next)
+                })),
+        )
         .route("/v1/health", get(health))
         .route("/v1/sync/pull", get(pull))
         .route("/v1/messages", get(messages))
@@ -1607,27 +1628,6 @@ fn drop_dead_peers(tcp: &tokio::net::TcpStream) -> std::io::Result<()> {
     Ok(())
 }
 
-#[cfg(all(test, target_os = "linux"))]
-mod socket_tests {
-    use super::*;
-
-    #[tokio::test]
-    async fn accepted_sockets_drop_vanished_peers() {
-        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let tcp = tokio::net::TcpStream::connect(l.local_addr().unwrap())
-            .await
-            .unwrap();
-        drop_dead_peers(&tcp).unwrap();
-        let s = socket2::SockRef::from(&tcp);
-        let secs = Duration::from_secs;
-        assert!(s.keepalive().unwrap());
-        assert_eq!(s.tcp_keepalive_time().unwrap(), secs(30));
-        assert_eq!(s.tcp_keepalive_interval().unwrap(), secs(10));
-        assert_eq!(s.tcp_keepalive_retries().unwrap(), 4);
-        assert_eq!(s.tcp_user_timeout().unwrap(), Some(secs(60)));
-    }
-}
-
 /// One request from pulse-mcp (see `pulse_mcp` for the line protocol) to one reply.
 pub fn tool_request(hub: &Hub, line: &str) -> serde_json::Value {
     use serde_json::json;
@@ -1680,5 +1680,51 @@ pub async fn serve_wren(listener: tokio::net::UnixListener, hub: Arc<Hub>) {
                 }
             }
         });
+    }
+}
+
+#[cfg(test)]
+mod body_tests {
+    use super::*;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    #[tokio::test]
+    async fn a_body_that_never_comes_is_not_waited_for() {
+        let slow = axum::middleware::from_fn(|q, n| in_time(Duration::from_millis(100), q, n));
+        let app: Router = Router::new().route("/", post(|_: String| async { "ok" }).layer(slow));
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let at = l.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(l, app).await });
+        let mut tcp = tokio::net::TcpStream::connect(at).await.unwrap();
+        let head = b"POST / HTTP/1.1\r\nhost: x\r\ncontent-length: 100\r\n\r\nab";
+        tcp.write_all(head).await.unwrap();
+        let mut got = [0; 12];
+        let read = tcp.read_exact(&mut got);
+        tokio::time::timeout(Duration::from_secs(5), read)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(&got, b"HTTP/1.1 408");
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod socket_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn accepted_sockets_drop_vanished_peers() {
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let tcp = tokio::net::TcpStream::connect(l.local_addr().unwrap())
+            .await
+            .unwrap();
+        drop_dead_peers(&tcp).unwrap();
+        let s = socket2::SockRef::from(&tcp);
+        let secs = Duration::from_secs;
+        assert!(s.keepalive().unwrap());
+        assert_eq!(s.tcp_keepalive_time().unwrap(), secs(30));
+        assert_eq!(s.tcp_keepalive_interval().unwrap(), secs(10));
+        assert_eq!(s.tcp_keepalive_retries().unwrap(), 4);
+        assert_eq!(s.tcp_user_timeout().unwrap(), Some(secs(60)));
     }
 }

@@ -471,22 +471,24 @@ pub fn argv(s: &Step) -> Vec<String> {
         ]
         .into(),
         Step::DiskUsage => ["df", "-h"].map(String::from).into(),
-        Step::Shell { command } => {
-            vec!["/bin/sh".into(), "-c".into(), whole_logs(command)]
-        }
+        Step::Shell { command } => ["/bin/sh", "-c", command].map(String::from).into(),
     };
     v
 }
 
-/// Containers log to stderr too, which a pipe skips: `docker logs web | grep error` would find
-/// nothing and print the rest unfiltered. Only for a pipeline that is read-only as it stands.
-fn whole_logs(command: &str) -> String {
-    match command.split_once('|') {
-        Some((logs, rest)) if logs.starts_with("docker logs ") && read_only_shell(command) => {
-            format!("{} 2>&1 |{rest}", logs.trim_end())
-        }
-        _ => command.into(),
-    }
+/// A command whose output repeats what programs wrote or were started with, where a secret can turn
+/// up. Tables such as `docker ps` are not: hiding part of a row would lose the container's state.
+pub fn free_text(command: &str) -> bool {
+    // The first segment, as `read_only_shell` splits it: `journalctl|grep x` is journalctl too.
+    let first = command.split('|').next().unwrap_or("");
+    let words: Vec<&str> = first.split_whitespace().take(3).collect();
+    matches!(
+        words[..],
+        ["journalctl" | "ps" | "w", ..]
+            | ["docker", "logs" | "top", ..]
+            | ["docker", "compose", "logs"]
+            | ["systemctl", "status", ..]
+    )
 }
 
 /// True when every step of a plan is routine: read-only (execd wants the owner's reading permission
@@ -646,12 +648,13 @@ fn journalctl_ok(a: &[&str]) -> bool {
             "--until=",
             "--output=",
             "--identifier=",
-            "--grep=",
             "--boot=",
         ]
         .iter()
         .any(|p| t.starts_with(p))
     };
+    // No --grep: it searches before secrets are hidden, so its answers could spell one out. A pipe
+    // to grep searches afterwards.
     let takes = |t: &str| {
         matches!(
             t,
@@ -666,8 +669,6 @@ fn journalctl_ok(a: &[&str]) -> bool {
                 | "--output"
                 | "-t"
                 | "--identifier"
-                | "-g"
-                | "--grep"
         )
     };
     let mut it = a.iter();
@@ -1092,7 +1093,32 @@ fn filter_ok(text: &str) -> bool {
     operands == usize::from(t[0] == "grep" && !pattern)
 }
 
-/// `ping` with a bounded count and wait to one address, `localhost` or a name without a dot.
+/// Public addresses that `ping` may ask without a tap, to see whether the internet is there.
+const WELL_KNOWN: [&str; 3] = ["1.1.1.1", "8.8.8.8", "9.9.9.9"];
+
+/// A host whose choice tells no outsider anything: on this network, one of `WELL_KNOWN`, or a plain
+/// name. A dotted name is a DNS question, a public address a packet, and both can carry data. A
+/// number such as 134744072 is an address too.
+fn tells_nobody(h: &str) -> bool {
+    use std::net::IpAddr;
+    match h.parse::<IpAddr>() {
+        Ok(IpAddr::V4(a)) => {
+            let [x, y, ..] = a.octets();
+            a.is_private()
+                || a.is_loopback()
+                || a.is_link_local()
+                || (x == 100 && (64..128).contains(&y))
+                || WELL_KNOWN.contains(&h)
+        }
+        Ok(IpAddr::V6(a)) => {
+            let top = a.segments()[0];
+            a.is_loopback() || top & 0xfe00 == 0xfc00 || top & 0xffc0 == 0xfe80
+        }
+        Err(_) => !h.contains(['.', ':']) && h.starts_with(|c: char| c.is_ascii_alphabetic()),
+    }
+}
+
+/// `ping` with a bounded count and wait to one host that `tells_nobody`.
 fn ping_ok(a: &[&str]) -> bool {
     let small = |v: Option<&&str>| v.is_some_and(|v| matches!(*v, "1" | "2" | "3" | "4" | "5"));
     let (mut count, mut hosts) = (false, 0);
@@ -1111,8 +1137,7 @@ fn ping_ok(a: &[&str]) -> bool {
                     && h.as_bytes()[0].is_ascii_alphanumeric()
                     && h.bytes()
                         .all(|b| b.is_ascii_alphanumeric() || b".-:".contains(&b))
-                    // A dotted name is a DNS question someone outside can read.
-                    && (h.parse::<std::net::IpAddr>().is_ok() || !h.contains(['.', ':']))
+                    && tells_nobody(h)
             }
         };
         if !ok {
@@ -1251,24 +1276,68 @@ mod tests {
     }
 
     #[test]
-    fn piped_container_logs_include_stderr() {
-        let run = |c: &str| argv(&Step::Shell { command: c.into() })[2].clone();
-        for (typed, runs) in [
-            (
-                "docker logs --tail 50 web | grep -i error",
-                "docker logs --tail 50 web 2>&1 | grep -i error",
-            ),
-            (
-                "docker logs web|grep error | wc -l",
-                "docker logs web 2>&1 |grep error | wc -l",
-            ),
-            ("docker logs --tail 50 web", "docker logs --tail 50 web"),
-            ("docker ps | grep web", "docker ps | grep web"),
-            // Not a routine command: it runs exactly as the owner saw it.
-            ("docker logs web | sh", "docker logs web | sh"),
+    fn ping_tells_no_outsider_anything() {
+        for h in [
+            "10.0.0.1",
+            "192.168.1.1",
+            "100.64.0.30",
+            "127.0.0.1",
+            "fe80::1",
+            "fd00::1",
+            "1.1.1.1",
+            "localhost",
+            "nas",
         ] {
-            assert_eq!(run(typed), runs);
+            assert!(read_only_shell(&format!("ping -c 1 {h}")), "{h}");
         }
+        for h in [
+            "8.8.4.4",
+            "2001:db8:1:2:6861:636b:6564:2121",
+            "134744072",
+            "0x08080808",
+            "100.128.0.1",
+            "a.example.com",
+        ] {
+            assert!(!read_only_shell(&format!("ping -c 1 {h}")), "{h}");
+        }
+    }
+
+    #[test]
+    fn commands_that_can_show_a_secret_are_known() {
+        for c in [
+            "journalctl -u web -n 5",
+            "ps aux",
+            "w",
+            "docker logs web | grep -o ....",
+            "docker top web",
+            "docker compose logs web",
+            "systemctl status web",
+            "journalctl|grep -o ....",
+            "ps|grep x",
+            "w|head -c 4",
+        ] {
+            assert!(free_text(c), "{c}");
+        }
+        for c in [
+            "docker ps -a",
+            "df -h",
+            "systemctl is-active web",
+            "who",
+            "docker images",
+        ] {
+            assert!(!free_text(c), "{c}");
+        }
+        for c in [
+            "journalctl --grep=PASSWORD=h",
+            "journalctl --grep PASSWORD.h",
+            "journalctl -g PASSWORD.h",
+            "journalctl -gPASSWORD.h",
+            "journalctl -u web -g x",
+            "journalctl -qg x",
+        ] {
+            assert!(!read_only_shell(c), "{c}");
+        }
+        assert!(read_only_shell("journalctl -u web -n 50 | grep -i error"));
     }
 
     #[test]

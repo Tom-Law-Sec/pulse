@@ -157,6 +157,7 @@ object WrenCard {
       "answered" -> "Already answered: ${stateText(r.optString("state"), r.optString("answer"))}."
       "refused" -> "Not done: ${r.optString("why").take(200)}"
       "offline" -> "No connection to the hub. Nothing was sent and nothing is saved. Open Pulse to answer."
+      "unsure" -> "The hub didn't answer. It may have gone through: check in Pulse."
       "auth" -> "Pulse is no longer paired with the hub. Open Pulse."
       "pin" -> "The hub's certificate changed. Nothing was sent. Open Pulse."
       else -> "The hub could not take that. Open Pulse."
