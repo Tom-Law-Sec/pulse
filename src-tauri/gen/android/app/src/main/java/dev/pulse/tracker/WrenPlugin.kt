@@ -184,6 +184,12 @@ class WrenPlugin(private val activity: Activity) : Plugin(activity) {
     invoke.resolve()
   }
 
+  @Command
+  fun openWidgets(invoke: Invoke) {
+    activity.startActivity(Intent(activity, WidgetConfigActivity::class.java))
+    invoke.resolve()
+  }
+
   /** Opens the user's Vela Notebook inside Pulse, in its own WebView screen (D50). */
   @Command
   fun openNotebook(invoke: Invoke) {

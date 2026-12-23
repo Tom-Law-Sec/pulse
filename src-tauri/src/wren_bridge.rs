@@ -178,6 +178,12 @@ fn import_health(dir: &str, payload: &str, token: &str) -> bool {
         return false;
     }
     // Local import succeeds even offline. The normal sync cursors retain pending rows.
+    sync_pending(dir, token, db);
+    true
+}
+
+/// Sends what a background write left behind. Offline or unpaired: it waits for the app.
+fn sync_pending(dir: &str, token: &str, db: pulse_core::Db) {
     if !token.is_empty()
         && let Ok(c) = client(dir, token)
     {
@@ -192,11 +198,120 @@ fn import_health(dir: &str, payload: &str, token: &str) -> bool {
             });
         }
     }
-    true
+}
+
+/// Never creates a database: a widget placed before the first launch just says so.
+fn open_existing(dir: &str) -> Option<pulse_core::Db> {
+    let path = Path::new(dir).join("pulse.db");
+    path.is_file()
+        .then(|| pulse_core::Db::open(&path).ok())
+        .flatten()
+}
+
+fn day(s: &str) -> Option<chrono::NaiveDate> {
+    s.parse().ok()
+}
+
+/// Everything the home screen widgets draw: `{"ok":true,"data":{…}}`.
+pub fn widgets(dir: &str, today: &str, tz: &str, now_hm: &str, days: u32) -> String {
+    let _swap = crate::hub_cmd::DB_SWAP
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let data = day(today)
+        .zip(open_existing(dir))
+        .and_then(|(d, db)| db.widget_snapshot(d, tz, now_hm, days).ok());
+    match data {
+        Some(data) => json!({ "ok": true, "data": data }),
+        None => {
+            let fresh = !Path::new(dir).join("pulse.db").is_file();
+            json!({ "ok": false, "err": if fresh { "new" } else { "read" } })
+        }
+    }
+    .to_string()
+}
+
+/// One widget tap. Waits for a running sync or restore instead of dropping the tap.
+pub fn widget_action(dir: &str, action: &str, today: &str) -> String {
+    let done = || {
+        let _slot = tauri::async_runtime::block_on(async {
+            tokio::time::timeout(
+                std::time::Duration::from_secs(8),
+                crate::hub_cmd::SYNC_SLOT.lock(),
+            )
+            .await
+        })
+        .map_err(|_| "Pulse is busy syncing. Try again.".to_string())?;
+        let today = day(today).ok_or("bad date")?;
+        let action = serde_json::from_str(action).map_err(|e| e.to_string())?;
+        let mut db = open_existing(dir).ok_or("Open Pulse first.")?;
+        db.widget_action(&action, today).map_err(|e| e.to_string())
+    };
+    match done() {
+        Ok(id) => json!({ "ok": true, "id": id }),
+        Err(why) => json!({ "ok": false, "why": why }),
+    }
+    .to_string()
+}
+
+/// Sends a widget's writes to the hub (WorkManager, once there is a network). False when
+/// they are still waiting (hub unreachable, or another sync running): try again later.
+pub fn widget_sync(dir: &str, token: &str) -> bool {
+    let Ok(_slot) = crate::hub_cmd::SYNC_SLOT.try_lock() else {
+        return false;
+    };
+    let Some(db) = open_existing(dir) else {
+        return true;
+    };
+    sync_pending(dir, token, db);
+    open_existing(dir)
+        .is_some_and(|db| !pulse_core::hub_client::hub_pending(&Mutex::new(db)).unwrap_or(true))
+}
+
+/// Which widgets are placed, as a setting, so Wren can see them (device_settings).
+pub fn widgets_placed(dir: &str, summary: &str) {
+    const KEY: &str = "widgets.placed";
+    let _swap = crate::hub_cmd::DB_SWAP
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    if let Some(mut db) = open_existing(dir)
+        && db.setting(KEY).ok().flatten().unwrap_or_default() != summary
+    {
+        let _ = db.set_setting(KEY, summary, pulse_core::Source::Ui);
+    }
 }
 
 #[test]
+fn widgets_never_create_a_database_and_save_taps() {
+    let _one = SLOT_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = std::env::temp_dir().join(format!("pulse-widgets-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let d = dir.to_str().unwrap();
+    assert!(widgets(d, "2026-12-23", "Europe/London", "12:00", 3).contains("\"new\""));
+    widgets_placed(d, "habits");
+    assert!(!dir.join("pulse.db").exists());
+    let mut db = pulse_core::Db::open(&dir.join("pulse.db")).unwrap();
+    let todo = pulse_types::TodoInput {
+        title: "Post parcel".into(),
+        due: None,
+        habit_id: None,
+    };
+    let id = db.add_todo(&todo, pulse_core::Source::Ui).unwrap().id;
+    let tap = json!({"op":"todo","id":id,"date":"2026-12-23"}).to_string();
+    assert!(widget_action(d, &tap, "2026-12-23").contains("\"ok\":true"));
+    widgets_placed(d, "habits #1");
+    assert_eq!(db.setting("widgets.placed").unwrap().unwrap(), "habits #1");
+    assert!(widgets(d, "2026-12-23", "Europe/London", "12:00", 3).contains("Post parcel"));
+    drop(db);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Both tests below use the one sync slot; run them one at a time.
+#[cfg(test)]
+static SLOT_TESTS: Mutex<()> = Mutex::new(());
+
+#[test]
 fn background_health_import_without_a_screen_or_hub() {
+    let _one = SLOT_TESTS.lock().unwrap_or_else(|e| e.into_inner());
     let folder = std::env::temp_dir().join(format!(
         "pulse-health-{}-{}",
         std::process::id(),
@@ -257,6 +372,58 @@ mod jni_glue {
         env.new_string(v)
             .map(|j| j.into_raw())
             .unwrap_or(std::ptr::null_mut())
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_dev_pulse_tracker_WrenBridge_widgets<'a>(
+        mut env: JNIEnv<'a>,
+        _: JClass<'a>,
+        dir: JString<'a>,
+        today: JString<'a>,
+        tz: JString<'a>,
+        now: JString<'a>,
+        days: jni::sys::jint,
+    ) -> jstring {
+        let (d, t) = (s(&mut env, &dir), s(&mut env, &today));
+        let (z, n) = (s(&mut env, &tz), s(&mut env, &now));
+        let v = super::widgets(&d, &t, &z, &n, days.max(1) as u32);
+        out(&mut env, v)
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_dev_pulse_tracker_WrenBridge_widgetAction<'a>(
+        mut env: JNIEnv<'a>,
+        _: JClass<'a>,
+        dir: JString<'a>,
+        action: JString<'a>,
+        today: JString<'a>,
+    ) -> jstring {
+        let (d, a) = (s(&mut env, &dir), s(&mut env, &action));
+        let t = s(&mut env, &today);
+        let v = super::widget_action(&d, &a, &t);
+        out(&mut env, v)
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_dev_pulse_tracker_WrenBridge_widgetSync<'a>(
+        mut env: JNIEnv<'a>,
+        _: JClass<'a>,
+        dir: JString<'a>,
+        token: JString<'a>,
+    ) -> jni::sys::jboolean {
+        let (d, t) = (s(&mut env, &dir), s(&mut env, &token));
+        u8::from(super::widget_sync(&d, &t))
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_dev_pulse_tracker_WrenBridge_widgetsPlaced<'a>(
+        mut env: JNIEnv<'a>,
+        _: JClass<'a>,
+        dir: JString<'a>,
+        summary: JString<'a>,
+    ) {
+        let (d, v) = (s(&mut env, &dir), s(&mut env, &summary));
+        super::widgets_placed(&d, &v);
     }
 
     #[unsafe(no_mangle)]

@@ -228,12 +228,83 @@ fn Developer() -> impl IntoView {
 
 /// A tapped approval notification asks for the chat; checked on start and every 2 s (cheap,
 /// and catches a tap while the app is already open).
-fn open_from_notifications(nav: Nav) {
+/// The same channel carries `nav:<route>` from a home screen widget tap.
+fn open_route(ctx: Ctx, nav: Nav, chat: chat::Chat, route: &str) {
+    if has_draft() {
+        ctx.error("Finish or clear what you're typing, then tap the widget again.".into());
+        return;
+    }
+    let (name, id) = route.split_once(':').unwrap_or((route, ""));
+    let id = id.to_string();
+    let today = chrono::Local::now().date_naive();
+    // A child screen opens over its section, so the back arrow lands there. System Back leaves
+    // the app: Chromium skips history entries pushed without a tap inside the page.
+    let under = |root: Screen, child: Screen| {
+        nav.tab(root);
+        nav.push(child);
+    };
+    match name {
+        "today" => nav.tab(Screen::Today),
+        "todo" => {
+            nav.tab(Screen::Today);
+            set_timeout(
+                || {
+                    use wasm_bindgen::JsCast;
+                    if let Ok(Some(e)) = document().query_selector(".todo-add input")
+                        && let Ok(e) = e.dyn_into::<web_sys::HtmlElement>()
+                    {
+                        let _ = e.focus();
+                    }
+                },
+                std::time::Duration::from_millis(600),
+            );
+        }
+        "habits" => nav.tab(Screen::Habits),
+        "habit" => under(Screen::Habits, Screen::HabitDetail(id)),
+        "health" => nav.tab(Screen::Health),
+        "food" | "scan" => {
+            if name == "scan" {
+                health_ui::scan_on_open();
+            }
+            let slot = health_ui::slot_for_now();
+            under(Screen::Health, Screen::FoodAdd(today, slot));
+        }
+        "workouts" => nav.tab(Screen::Workouts),
+        "workout" => under(Screen::Workouts, Screen::Workout(id)),
+        "finance" => nav.tab(Screen::Finance),
+        "tx" => under(Screen::Finance, Screen::TxEdit(None)),
+        "notes" => nav.tab(Screen::Notes),
+        "note" => under(Screen::Notes, Screen::Note(None, None)),
+        "calendar" => nav.tab(Screen::Calendar),
+        "event" => under(Screen::Calendar, Screen::EventEdit(None, Some(today))),
+        "chat" => nav.tab(Screen::Chat),
+        "chat_new" | "voice" => {
+            nav.tab(Screen::Chat);
+            if chat.paired() {
+                if name == "voice" {
+                    chat::voice::hands_free();
+                } else {
+                    chat.create(pulse_types::ConversationNew::default());
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+fn open_from_notifications(ctx: Ctx, nav: Nav) {
     let chat = chat::use_chat();
     let check = move || {
         spawn_local(async move {
             // "chat", or "chat:<conversation>" from an approval card's notification.
-            if let Ok(Some(s)) = ipc::call0::<Option<String>>("wren_open_pending").await
+            let pending = ipc::call0::<Option<String>>("wren_open_pending").await;
+            if let Ok(Some(route)) = &pending
+                && let Some(route) = route.strip_prefix("nav:")
+            {
+                open_route(ctx, nav, chat, route);
+                return;
+            }
+            if let Ok(Some(s)) = pending
                 && (s == "chat" || s.starts_with("chat:"))
             {
                 nav.tab(Screen::Chat);
@@ -259,6 +330,7 @@ fn open_from_notifications(nav: Nav) {
         })
     };
     check();
+    window_event_listener_untyped("visibilitychange", move |_| check());
     if let Ok(h) = set_interval_with_handle(check, std::time::Duration::from_secs(2)) {
         on_cleanup(move || h.clear());
     }
@@ -326,7 +398,7 @@ fn App() -> impl IntoView {
     let ctx = Ctx::install();
     let hub = hub_ui::Hub::install(ctx);
     chat::Chat::install(hub, ctx);
-    open_from_notifications(nav);
+    open_from_notifications(ctx, nav);
     refresh_on_return(ctx, nav);
     workouts_ui::gb_auto_install(ctx);
     let drawer = RwSignal::new(false);

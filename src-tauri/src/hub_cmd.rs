@@ -20,6 +20,10 @@ const LAST_ERR: &str = "hub.last_error";
 pub(crate) const TOKEN: &str = "hub.token";
 
 /// One hub sync at a time.
+/// Held while a restore swaps the database file, and by widget reads. Unlike `SYNC_SLOT` it is
+/// never held across the network, so widgets still draw during a sync.
+pub(crate) static DB_SWAP: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 pub(crate) static SYNC_SLOT: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 /// Rounds that succeeded. A caller that waited for the slot sees whether one did meanwhile.

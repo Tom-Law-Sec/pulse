@@ -152,6 +152,12 @@ pub fn SettingsScreen() -> impl IntoView {
             <workouts_ui::MediaPackCard/>
             {move || paired.get().then(|| view! { <EmergencyStop/> })}
             <div class="list">
+                <ListRow title="Widgets".into() subtitle="Home screen widgets: add and customise".into() chevron=true
+                    on_click=Callback::new(move |_| spawn_local(async move {
+                        if let Err(e) = ipc::call0::<()>("widgets_open").await {
+                            ctx.error(e);
+                        }
+                    }))/>
                 <ListRow title="Wren hub".into() subtitle="Pair with your server, sync status".into() chevron=true
                     on_click=Callback::new(move |_| nav.push(Screen::Hub))/>
                 <ListRow title="Nextcloud calendar".into() subtitle="Account, calendars and sync log".into() chevron=true

@@ -24,62 +24,12 @@ struct Setup {
 
 /// Words for a structured insight, and the tab it leads to.
 pub fn insight_text(i: &Insight) -> (String, Screen) {
-    match i {
-        Insight::Workouts { done, planned } if *planned > 0 => (
-            format!("{done} of {planned} planned workouts done this week."),
-            Screen::Health,
-        ),
-        Insight::Workouts { done, .. } => (
-            format!(
-                "{done} workout{} logged this week.",
-                if *done == 1 { "" } else { "s" }
-            ),
-            Screen::Health,
-        ),
-        Insight::ProteinUnder {
-            days_under,
-            days_logged,
-            target_g,
-        } => (
-            format!(
-                "Protein was under your {target_g:.0} g target on {days_under} of the last {days_logged} days you logged."
-            ),
-            Screen::Health,
-        ),
-        Insight::Budget {
-            category,
-            spent_minor,
-            budget_minor,
-            currency,
-            days_left,
-        } => (
-            format!(
-                "{category}: {} of {} spent, {days_left} day{} left this month.",
-                format_minor(*spent_minor, currency),
-                format_minor(*budget_minor, currency),
-                if *days_left == 1 { "" } else { "s" }
-            ),
-            Screen::Finance,
-        ),
-        Insight::Streak {
-            habit,
-            current,
-            unit,
-        } => {
-            let u = match (unit, *current == 1) {
-                (StreakUnit::Days, true) => "day",
-                (StreakUnit::Days, false) => "days",
-                (StreakUnit::Weeks, true) => "week",
-                (StreakUnit::Weeks, false) => "weeks",
-                (StreakUnit::Months, true) => "month",
-                (StreakUnit::Months, false) => "months",
-            };
-            (
-                format!("{habit}: {current} {u} in a row. Keep it going."),
-                Screen::Habits,
-            )
-        }
-    }
+    let screen = match i {
+        Insight::Workouts { .. } | Insight::ProteinUnder { .. } => Screen::Health,
+        Insight::Budget { .. } => Screen::Finance,
+        Insight::Streak { .. } => Screen::Habits,
+    };
+    (i.text(), screen)
 }
 
 #[component]

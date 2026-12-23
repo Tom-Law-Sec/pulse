@@ -8,7 +8,7 @@ mod composer;
 mod messages;
 mod state;
 mod threads;
-mod voice;
+pub(crate) mod voice;
 
 use crate::components::*;
 use crate::ipc;

@@ -97,21 +97,7 @@ impl Db {
             })
             .collect::<Result<_, _>>()?;
         out.extend(protein_under(&days, self.targets_on(today)?.protein_g));
-        let monday = today - Duration::days(today.weekday().num_days_from_monday() as i64);
-        let week = |d: NaiveDate| d >= monday && d < monday + Duration::days(7);
-        let done = self
-            .workout_history(100)?
-            .iter()
-            .filter(|w| w.source == "manual" && w.ended_at.is_some() && week(w.local_date))
-            .count() as u32;
-        let mut planned = 0;
-        for i in 0..7 {
-            planned += self
-                .sessions_on(monday + Duration::days(i))?
-                .iter()
-                .filter(|s| s.status != pulse_types::SessionStatus::Skipped)
-                .count() as u32;
-        }
+        let (done, planned, _) = self.week_workouts(today)?;
         out.extend(workouts(done, planned));
         let habits: Vec<(String, u32, StreakUnit)> = self
             .overview(today, 1)?

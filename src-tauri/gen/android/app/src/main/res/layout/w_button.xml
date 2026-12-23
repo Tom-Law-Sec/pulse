@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android" android:id="@+id/w_item" android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:minHeight="40dp" android:layout_marginStart="2dp" android:layout_marginEnd="2dp">
+    <ImageView android:id="@+id/w_back" android:layout_width="match_parent" android:layout_height="match_parent" android:importantForAccessibility="no" android:src="@drawable/w_round_sm" android:scaleType="fitXY"/>
+    <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_gravity="center" android:orientation="vertical" android:gravity="center" android:padding="4dp">
+        <ImageView android:id="@+id/w_icon" android:layout_width="20dp" android:layout_height="20dp" android:importantForAccessibility="no" />
+        <TextView android:id="@+id/w_text" android:layout_width="wrap_content" android:layout_height="wrap_content" android:textSize="10sp" android:fontFamily="sans-serif" android:maxLines="1" android:ellipsize="end" android:includeFontPadding="false" android:layout_marginTop="2dp"/>
+    </LinearLayout>
+</FrameLayout>

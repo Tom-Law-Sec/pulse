@@ -66,7 +66,10 @@ class HealthWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx
     }
     try {
       val reader = HealthReader(ctx)
-      if (reader.backgroundRead()) Result.success() else Result.retry()
+      if (reader.backgroundRead()) {
+        Widgets.update(ctx)
+        Result.success()
+      } else Result.retry()
     } catch (e: CancellationException) {
       throw e
     } catch (_: SecurityException) {

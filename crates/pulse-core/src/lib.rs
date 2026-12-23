@@ -31,6 +31,7 @@ pub use nutrition::{portion, validate_food};
 pub mod hub_client;
 pub mod sync;
 mod todos;
+pub mod widgets;
 pub mod wren_mock;
 
 use std::path::Path;

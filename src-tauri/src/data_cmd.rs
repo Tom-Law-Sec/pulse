@@ -204,6 +204,9 @@ fn without_sync<T>(app: &AppHandle, f: impl FnOnce() -> Result<T, String>) -> Re
     let _slot = crate::hub_cmd::SYNC_SLOT
         .try_lock()
         .map_err(|_| "Sync in progress. Try again shortly.")?;
+    let _swap = crate::hub_cmd::DB_SWAP
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     let flag = app.state::<SyncState>();
     if !flag.claim() {
         return Err("A calendar sync is running. Try again in a moment.".into());

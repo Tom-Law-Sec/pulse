@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="w_name_today">Pulse Today</string>
+    <string name="w_desc_today">Tasks, events, habits, workout and insights for today</string>
+    <string name="w_name_habits">Pulse Habits</string>
+    <string name="w_desc_habits">Streaks, this week and one-tap check-off</string>
+    <string name="w_name_fitness">Pulse Fitness</string>
+    <string name="w_desc_fitness">Workout, steps and weekly progress</string>
+    <string name="w_name_nutrition">Pulse Nutrition</string>
+    <string name="w_desc_nutrition">Calories, macros, quick add and barcode scan</string>
+    <string name="w_name_finance">Pulse Finance</string>
+    <string name="w_desc_finance">Spending, budget and net worth, hidden until you allow it</string>
+    <string name="w_name_agenda">Pulse Calendar and tasks</string>
+    <string name="w_desc_agenda">Upcoming events and tasks</string>
+    <string name="w_name_capture">Pulse Quick capture</string>
+    <string name="w_desc_capture">New note, task, expense or meal</string>
+    <string name="w_name_wren">Pulse Wren</string>
+    <string name="w_desc_wren">Ask Wren, by text or voice</string>
+</resources>

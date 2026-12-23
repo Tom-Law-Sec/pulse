@@ -66,7 +66,8 @@ object WrenNotify {
     if (i == null) return
     val s = i.getStringExtra(EXTRA_OPEN) ?: return
     i.removeExtra(EXTRA_OPEN)
-    pendingOpen = s
+    // MainActivity is exported: another app may only open the chat, never a "nav:" widget route.
+    if (s == "chat" || s.startsWith("chat:")) pendingOpen = s
   }
   private const val SHORTCUT = "wren"
 

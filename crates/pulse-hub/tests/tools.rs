@@ -668,6 +668,10 @@ fn every_user_action_has_a_wren_tool() {
         ("education_get", "phone setting; reaches device_settings"),
         ("education_set", "phone setting; reaches device_settings"),
         ("education_open", "opens the notebook screen on the phone"),
+        (
+            "widgets_open",
+            "opens the widgets screen on the phone; placed widgets reach device_settings",
+        ),
         ("gb_cancel", "file import"),
         ("media_download", "phone media cache"),
         ("media_cancel", "phone media cache"),

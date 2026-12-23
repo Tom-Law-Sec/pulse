@@ -90,6 +90,72 @@
             </intent-filter>
         </receiver>
 
+        <!-- Home screen widgets (docs/WIDGETS.md). Taps arrive through non-exported components only. -->
+        <receiver android:name=".WidgetToday" android:exported="false" android:label="@string/w_name_today">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data android:name="android.appwidget.provider" android:resource="@xml/w_info_today" />
+        </receiver>
+        <receiver android:name=".WidgetHabits" android:exported="false" android:label="@string/w_name_habits">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data android:name="android.appwidget.provider" android:resource="@xml/w_info_habits" />
+        </receiver>
+        <receiver android:name=".WidgetFitness" android:exported="false" android:label="@string/w_name_fitness">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data android:name="android.appwidget.provider" android:resource="@xml/w_info_fitness" />
+        </receiver>
+        <receiver android:name=".WidgetNutrition" android:exported="false" android:label="@string/w_name_nutrition">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data android:name="android.appwidget.provider" android:resource="@xml/w_info_nutrition" />
+        </receiver>
+        <receiver android:name=".WidgetFinance" android:exported="false" android:label="@string/w_name_finance">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data android:name="android.appwidget.provider" android:resource="@xml/w_info_finance" />
+        </receiver>
+        <receiver android:name=".WidgetAgenda" android:exported="false" android:label="@string/w_name_agenda">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data android:name="android.appwidget.provider" android:resource="@xml/w_info_agenda" />
+        </receiver>
+        <receiver android:name=".WidgetCapture" android:exported="false" android:label="@string/w_name_capture">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data android:name="android.appwidget.provider" android:resource="@xml/w_info_capture" />
+        </receiver>
+        <receiver android:name=".WidgetWren" android:exported="false" android:label="@string/w_name_wren">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data android:name="android.appwidget.provider" android:resource="@xml/w_info_wren" />
+        </receiver>
+        <receiver android:name=".WidgetEvents" android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.TIMEZONE_CHANGED" />
+                <action android:name="android.intent.action.TIME_SET" />
+            </intent-filter>
+        </receiver>
+        <activity android:name=".WidgetGoActivity" android:exported="false"
+            android:taskAffinity="" android:excludeFromRecents="true"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+        <!-- The launcher opens this to set up one widget, so it must be exported. -->
+        <activity android:name=".WidgetConfigActivity" android:exported="true"
+            android:theme="@style/Theme.pulse_app" android:label="Pulse widgets">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_CONFIGURE" />
+            </intent-filter>
+        </activity>
+
         <provider
           android:name="androidx.core.content.FileProvider"
           android:authorities="${applicationId}.fileprovider"

@@ -148,6 +148,12 @@ pub(crate) fn wren_battery(_app: &tauri::AppHandle) {
     }
 }
 
+/// The native widget screen (Settings → Widgets).
+#[tauri::command]
+async fn widgets_open(app: AppHandle) -> Result<(), String> {
+    wren_call::<serde_json::Value>(&app, "openWidgets", serde_json::json!({})).map(|_| ())
+}
+
 /// Second line of defence behind the UI's link interception: the WebView may only ever show
 /// the app itself, never a remote page (all HTTP happens in Rust).
 fn nav_guard() -> tauri::plugin::TauriPlugin<tauri::Wry> {
@@ -207,6 +213,7 @@ pub fn run() {
             spike_probe_sqlite,
             spike_secrets_selftest,
             data_cmd::data_state,
+            widgets_open,
             chat_cmd::chat_markdown,
             chat_cmd::chat_link_open,
             wren_cmd::wren_chat,

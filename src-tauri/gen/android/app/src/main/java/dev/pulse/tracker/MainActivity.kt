@@ -32,6 +32,7 @@ class MainActivity : TauriActivity() {
   }
 
   override fun onStop() {
+    Widgets.update(this) // whatever changed in the app shows on the home screen
     WatchHeart.release(this)
     super.onStop()
   }

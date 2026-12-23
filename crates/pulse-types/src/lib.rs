@@ -1260,6 +1260,63 @@ pub enum Insight {
     },
 }
 
+impl Insight {
+    /// The sentence shown in the app and on widgets.
+    pub fn text(&self) -> String {
+        match self {
+            Insight::Workouts { done, planned } if *planned > 0 => {
+                format!("{done} of {planned} planned workouts done this week.")
+            }
+            Insight::Workouts { done, .. } => format!(
+                "{done} workout{} logged this week.",
+                if *done == 1 { "" } else { "s" }
+            ),
+            Insight::ProteinUnder {
+                days_under,
+                days_logged,
+                target_g,
+            } => format!(
+                "Protein was under your {target_g:.0} g target on {days_under} of the last {days_logged} days you logged."
+            ),
+            Insight::Budget {
+                category,
+                spent_minor,
+                budget_minor,
+                currency,
+                days_left,
+            } => format!(
+                "{category}: {} of {} spent, {days_left} day{} left this month.",
+                format_minor(*spent_minor, currency),
+                format_minor(*budget_minor, currency),
+                if *days_left == 1 { "" } else { "s" }
+            ),
+            Insight::Streak {
+                habit,
+                current,
+                unit,
+            } => {
+                let u = match (unit, *current == 1) {
+                    (StreakUnit::Days, true) => "day",
+                    (StreakUnit::Days, false) => "days",
+                    (StreakUnit::Weeks, true) => "week",
+                    (StreakUnit::Weeks, false) => "weeks",
+                    (StreakUnit::Months, true) => "month",
+                    (StreakUnit::Months, false) => "months",
+                };
+                format!("{habit}: {current} {u} in a row. Keep it going.")
+            }
+        }
+    }
+
+    /// The same, without amounts, for a widget with privacy on.
+    pub fn private_text(&self) -> String {
+        match self {
+            Insight::Budget { category, .. } => format!("{category} is close to or over budget."),
+            _ => self.text(),
+        }
+    }
+}
+
 // ---------------------------------------------------------------- settings and data (M6)
 
 /// What a backup file holds, shown before a restore is confirmed. Counts are live rows.

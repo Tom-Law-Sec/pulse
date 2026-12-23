@@ -423,6 +423,11 @@ impl Talk {
     }
 }
 
+/// Starts hands-free, as its button does (a widget's voice button).
+pub fn hands_free() {
+    USE.set(Use::HandsFree(new_id()));
+}
+
 /// The hands-free overlay: it listens, sends, reads the answer out and listens again.
 #[component]
 pub fn VoiceMode() -> impl IntoView {

@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android" android:id="@+id/w_item" android:layout_width="match_parent" android:layout_height="wrap_content" android:minHeight="32dp" android:orientation="horizontal" android:gravity="center_vertical">
+    <ImageView android:id="@+id/w_icon" android:layout_width="32dp" android:layout_height="32dp" android:importantForAccessibility="no" android:padding="6dp" android:layout_marginStart="-4dp"/>
+    <TextView android:id="@+id/w_text" android:layout_width="0dp" android:layout_height="wrap_content" android:textSize="13sp" android:fontFamily="sans-serif" android:maxLines="1" android:ellipsize="end" android:includeFontPadding="false" android:layout_weight="1" android:layout_marginStart="4dp"/>
+    <ImageView android:id="@+id/w_week" android:layout_width="56dp" android:layout_height="8dp" android:importantForAccessibility="no" android:layout_marginStart="6dp" android:scaleType="fitXY" android:visibility="gone"/>
+    <TextView android:id="@+id/w_trail" android:layout_width="wrap_content" android:layout_height="wrap_content" android:textSize="11sp" android:fontFamily="monospace" android:maxLines="1" android:ellipsize="end" android:includeFontPadding="false" android:layout_marginStart="6dp"/>
+</LinearLayout>

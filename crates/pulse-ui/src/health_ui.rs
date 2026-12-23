@@ -542,6 +542,23 @@ struct QuickFoods {
     frequent: Vec<Food>,
 }
 
+static SCAN_ON_OPEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The next food screen opens the barcode scanner at once (a widget's scan button).
+pub fn scan_on_open() {
+    SCAN_ON_OPEN.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// The meal a widget's quick-add most likely means.
+pub fn slot_for_now() -> MealSlot {
+    match chrono::Timelike::hour(&chrono::Local::now()) {
+        4..=10 => MealSlot::Breakfast,
+        11..=14 => MealSlot::Lunch,
+        17..=21 => MealSlot::Dinner,
+        _ => MealSlot::Snacks,
+    }
+}
+
 #[component]
 pub fn FoodAddScreen(date: NaiveDate, meal_slot: MealSlot) -> impl IntoView {
     let ctx = use_ctx();
@@ -621,6 +638,21 @@ pub fn FoodAddScreen(date: NaiveDate, meal_slot: MealSlot) -> impl IntoView {
             </button>
         }
     };
+    let scan = move || {
+        leptos::task::spawn_local(async move {
+            match ipc::call0::<Option<String>>("barcode_scan").await {
+                Ok(Some(code)) => {
+                    barcode.set(code.clone());
+                    lookup(code);
+                }
+                Ok(None) => {}
+                Err(e) => ctx.error(e),
+            }
+        })
+    };
+    if SCAN_ON_OPEN.swap(false, std::sync::atomic::Ordering::Relaxed) {
+        scan();
+    }
     view! {
         <div class="stack-lg">
             <div class="chips">
@@ -630,15 +662,7 @@ pub fn FoodAddScreen(date: NaiveDate, meal_slot: MealSlot) -> impl IntoView {
             </div>
             <Card title="Barcode">
                 <div class="stack">
-                    <Button icon=icondata::LuScanBarcode busy=Signal::derive(move || busy.get()) on_click=Callback::new(move |_| {
-                        leptos::task::spawn_local(async move {
-                            match ipc::call0::<Option<String>>("barcode_scan").await {
-                                Ok(Some(code)) => { barcode.set(code.clone()); lookup(code); }
-                                Ok(None) => {}
-                                Err(e) => ctx.error(e),
-                            }
-                        })
-                    })>"Scan with camera"</Button>
+                    <Button icon=icondata::LuScanBarcode busy=Signal::derive(move || busy.get()) on_click=Callback::new(move |_| scan())>"Scan with camera"</Button>
                     <TextField label="Barcode number" value=barcode inputmode="numeric" placeholder="EAN-13, EAN-8, UPC-A or UPC-E"
                         hint="Or type the number under the barcode."/>
                     <Button variant=Variant::Secondary busy=Signal::derive(move || busy.get()) on_click=Callback::new(move |_| lookup(barcode.get_untracked()))>"Look up"</Button>
