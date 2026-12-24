@@ -44,6 +44,15 @@ struct Page {
     transactions: Vec<Line>,
 }
 
+fn client() -> Result<reqwest::Client, String> {
+    reqwest::Client::builder()
+        .timeout(Duration::from_secs(30))
+        // The token must never follow a redirect to another host.
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .map_err(|e| e.to_string())
+}
+
 async fn page(
     c: &reqwest::Client,
     base: &str,
@@ -72,10 +81,7 @@ async fn page(
 
 /// Every line from `from` to `to`. A range that hits Ada's cap is split in half until it fits.
 async fn all(base: &str, key: &str, from: NaiveDate, to: NaiveDate) -> Result<Vec<Line>, String> {
-    let c = reqwest::Client::builder()
-        .timeout(Duration::from_secs(30))
-        .build()
-        .map_err(|e| e.to_string())?;
+    let c = client()?;
     let (mut todo, mut out) = (vec![(from, to)], Vec::new());
     while let Some((s, e)) = todo.pop() {
         let lines = page(&c, base, key, s, e).await?;
@@ -201,10 +207,7 @@ const VIEWS: &[&str] = &[
 
 /// Copies Ada's views into `finance_snapshots`. Returns how many changed.
 pub async fn snapshots_once(hub: &Hub, base: &str, key: &str) -> Result<usize, String> {
-    let c = reqwest::Client::builder()
-        .timeout(Duration::from_secs(30))
-        .build()
-        .map_err(|e| e.to_string())?;
+    let c = client()?;
     let mut got = Vec::new();
     for v in VIEWS {
         let r = c
@@ -248,15 +251,124 @@ pub async fn snapshots_once(hub: &Hub, base: &str, key: &str) -> Result<usize, S
     Ok(n)
 }
 
-/// Imports now and every `EVERY`.
-pub async fn run(hub: Arc<Hub>, key: String) {
+/// The last import's result, for the app.
+static LAST: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+
+/// The server the owner chose in the app, beside hub.db (mode 0600): URL line, token line.
+fn chosen_file(hub: &Hub) -> Option<std::path::PathBuf> {
+    Some(hub.files.as_ref()?.0.parent()?.join("finance-server"))
+}
+
+fn chosen(hub: &Hub) -> Option<(String, String)> {
+    let f = chosen_file(hub)?;
+    crate::caldav::private_file(&f).ok()?;
+    let text = std::fs::read_to_string(f).ok()?;
+    let mut lines = text.lines();
+    let url = check_url(lines.next()?).ok()?;
+    Some((url, lines.next()?.to_string()))
+}
+
+/// https anywhere, or http on this machine. No credentials, query or fragment.
+fn check_url(url: &str) -> Result<String, String> {
+    let bad = "Use https://, or http://127.0.0.1 for a server on the hub itself.";
+    let u = reqwest::Url::parse(url.trim()).map_err(|_| bad)?;
+    let local = matches!(u.host_str(), Some("127.0.0.1" | "localhost" | "[::1]"));
+    if !(u.scheme() == "https" || (u.scheme() == "http" && local))
+        || u.host_str().is_none()
+        || !u.username().is_empty()
+        || u.password().is_some()
+        || u.query().is_some()
+        || u.fragment().is_some()
+        || u.as_str().len() > 300
+    {
+        return Err(bad.into());
+    }
+    Ok(u.as_str().trim_end_matches('/').to_string())
+}
+
+pub fn current(hub: &Hub) -> pulse_types::FinanceServer {
+    pulse_types::FinanceServer {
+        url: chosen(hub).map(|c| c.0).unwrap_or_default(),
+        token: String::new(),
+        status: LAST.lock().unwrap_or_else(|p| p.into_inner()).clone(),
+    }
+}
+
+async fn import(hub: &Hub, base: &str, key: &str) -> Result<String, String> {
+    let s = sync_once(hub, base, key).await;
+    let v = match snapshots_once(hub, base, key).await {
+        Ok(n) => format!("{n} views changed"),
+        Err(e) => format!("views error: {e}"),
+    };
+    let line = format!("{s}; {v}");
+    eprintln!("pulse-hub: ada {line}");
+    *LAST.lock().unwrap_or_else(|p| p.into_inner()) = line.clone();
+    match s.strip_prefix("error: ") {
+        Some(e) => Err(e.to_string()),
+        None => Ok(line),
+    }
+}
+
+/// Connects a server, only once an import from it has worked; an empty URL goes back to the
+/// default. Nothing already imported is removed.
+pub async fn connect(
+    hub: &Hub,
+    new: &pulse_types::FinanceServer,
+) -> Result<pulse_types::FinanceServer, String> {
+    let file = chosen_file(hub).ok_or("This hub has no data folder.")?;
+    let failed = |_| "Couldn't save the finance server on the hub.".to_string();
+    if new.url.trim().is_empty() {
+        if file.try_exists().map_err(failed)? {
+            std::fs::remove_file(&file).map_err(failed)?;
+        }
+        return Ok(current(hub));
+    }
+    let url = check_url(&new.url)?;
+    let token = new.token.trim();
+    if token.is_empty() || token.len() > 500 || !token.chars().all(|c| c.is_ascii_graphic()) {
+        return Err("Enter the server's read-only token.".into());
+    }
+    import(hub, &url, token).await?;
+    let temp = file.with_extension("new");
+    let _ = std::fs::remove_file(&temp);
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let text = format!("{url}\n{token}\n");
+    std::io::Write::write_all(&mut options.open(&temp).map_err(failed)?, text.as_bytes())
+        .map_err(failed)?;
+    std::fs::rename(&temp, &file).map_err(failed)?;
+    Ok(current(hub))
+}
+
+/// Imports now and every `EVERY`: from the chosen server, else the default one if it has a token.
+pub async fn run(hub: Arc<Hub>, default_key: Option<String>) {
     loop {
-        let s = sync_once(&hub, URL, &key).await;
-        let v = match snapshots_once(&hub, URL, &key).await {
-            Ok(n) => format!("{n} views changed"),
-            Err(e) => format!("views error: {e}"),
-        };
-        eprintln!("pulse-hub: ada {s}; {v}");
+        if let Some((url, key)) =
+            chosen(&hub).or_else(|| default_key.clone().map(|k| (URL.to_string(), k)))
+        {
+            let _ = import(&hub, &url, &key).await;
+        }
         tokio::time::sleep(EVERY).await;
+    }
+}
+
+#[cfg(test)]
+mod url_tests {
+    #[test]
+    fn only_https_or_this_machine() {
+        for ok in ["https://money.example.test/", "http://127.0.0.1:8098"] {
+            assert!(super::check_url(ok).is_ok(), "{ok}");
+        }
+        for bad in [
+            "http://192.168.1.5:80",
+            "file:///etc/passwd",
+            "https://user:pw@host.test",
+            "https://host.test/?t=1",
+            "nonsense",
+        ] {
+            assert!(super::check_url(bad).is_err(), "{bad}");
+        }
     }
 }

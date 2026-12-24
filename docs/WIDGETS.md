@@ -1,6 +1,6 @@
 # Home screen widgets
 
-Eight widgets, for Android 7 and later. They read the database on the phone, so they work offline and with Pulse closed.
+Nine widgets, for Android 7 and later. They read the database on the phone, so they work offline and with Pulse closed.
 
 ## Add one
 
@@ -19,6 +19,7 @@ Every widget has theme (follow phone, dark, light, Material You on Android 12+),
 |---|---|---|---|
 | Today | progress, events, tasks, habits, workout, one insight | tick tasks and habits, start workout | sections, hide amounts |
 | Habits | streaks, today, last 7 days | tick a check habit | which habits |
+| Habit heatmap | a year-style grid of habit days (and workouts), last 7 and 30 days consistency | opens Habits | which habits, count workouts, Ember or Green |
 | Fitness | today's workout, steps and watch figures, week | start or resume | which figures |
 | Nutrition | calories, protein, carbs, fat | add meal, scan barcode | rings or bars |
 | Finance | month's spending, budgets, net worth, 14-day chart | add transaction | hide amounts (on by default) |
@@ -29,6 +30,7 @@ Every widget has theme (follow phone, dark, light, Material You on Android 12+),
 ## Good to know
 
 - Habits that count an amount or have steps open Pulse instead of ticking. A habit to avoid never ticks from a widget.
+- The heatmap shows as many weeks as fit; a tall widget stacks two rows of weeks. A finished workout counts as one thing done that day, and a day without one is not counted against you.
 - A widget showing yesterday writes nothing when tapped; it redraws.
 - Widgets redraw when you leave Pulse, after a widget tap or a background health import, at midnight, when a timed event ends and about every 30 minutes. Changes Wren makes on the server appear after Pulse next syncs.
 - After a shortcut opens a screen, the arrow in Pulse goes to that section and the phone's Back returns to the home screen.

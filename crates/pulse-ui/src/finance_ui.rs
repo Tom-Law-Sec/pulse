@@ -15,17 +15,18 @@ use leptos::prelude::*;
 use leptos::task::spawn_local;
 use pulse_types::{
     AmountColumns, CURRENCIES, Category, CategoryRule, CsvMapping, CsvSniff, DateOrder, Direction,
-    ImportBatch, ImportPreview, ImportResult, MonthSummary, Transaction, TxInput,
+    FinanceServer, ImportBatch, ImportPreview, ImportResult, MonthSummary, Transaction, TxInput,
     currency_exponent, format_minor,
 };
 use serde::Deserialize;
 use serde_json::json;
 use std::cell::{Cell, RefCell};
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Deserialize)]
 struct Setup {
     currency: Option<String>,
     categories: Vec<Category>,
+    latest: Option<NaiveDate>,
 }
 
 thread_local! {
@@ -81,13 +82,15 @@ fn setup_resource() -> LocalResource<Result<Setup, String>> {
 #[component]
 pub fn FinanceScreen() -> impl IntoView {
     let ctx = use_ctx();
-    let setup = setup_resource();
+    let resource = setup_resource();
+    // A memo, so a sync tick doesn't rebuild the screen and wipe what is being typed.
+    let setup = Memo::new(move |_| resource.get());
     move || {
         match setup.get() {
         None => view! { <Loading rows=4/> }.into_any(),
         Some(Err(e)) => view! { <ErrorState message=e on_retry=Callback::new(move |_| ctx.refresh.update(|n| *n += 1))/> }.into_any(),
         Some(Ok(Setup { currency: None, .. })) => view! { <CurrencyPicker/> }.into_any(),
-        Some(Ok(Setup { currency: Some(c), categories })) => view! { <MonthView currency=c categories=categories/> }.into_any(),
+        Some(Ok(Setup { currency: Some(c), categories, latest })) => view! { <MonthView currency=c categories=categories latest=latest/> }.into_any(),
     }
     }
 }
@@ -239,12 +242,19 @@ fn Overview() -> impl IntoView {
 }
 
 #[component]
-fn MonthView(currency: String, categories: Vec<Category>) -> impl IntoView {
+fn MonthView(
+    currency: String,
+    categories: Vec<Category>,
+    latest: Option<NaiveDate>,
+) -> impl IntoView {
     let chat = crate::chat::use_chat();
     let ctx = use_ctx();
     let nav = use_nav();
-    let month = RwSignal::new(MONTH.with(|m| m.get()).unwrap_or_else(this_month));
-    Effect::new(move || MONTH.with(|m| m.set(Some(month.get()))));
+    // The newest month with money in it, up to this one. Only a month the owner picks is kept.
+    let newest = latest
+        .and_then(|d| d.with_day(1))
+        .map_or_else(this_month, |m| m.min(this_month()));
+    let month = RwSignal::new(MONTH.with(|m| m.get()).unwrap_or(newest));
     let cur = currency.clone();
     let data = LocalResource::new(move || {
         ctx.refresh.track();
@@ -259,6 +269,7 @@ fn MonthView(currency: String, categories: Vec<Category>) -> impl IntoView {
         async move { ipc::call0::<Vec<ImportBatch>>("import_batches").await }
     });
     let cats = StoredValue::new(categories);
+    let paired = Memo::new(move |_| chat.paired());
     let shift = move |n: i32| {
         month.update(|m| {
             *m = if n < 0 {
@@ -266,7 +277,8 @@ fn MonthView(currency: String, categories: Vec<Category>) -> impl IntoView {
             } else {
                 *m + Months::new(1)
             };
-        })
+        });
+        MONTH.with(|m| m.set(Some(month.get_untracked())));
     };
     let undo_batch = move |id: String| {
         spawn_local(async move {
@@ -283,7 +295,7 @@ fn MonthView(currency: String, categories: Vec<Category>) -> impl IntoView {
     view! {
         <div class="stack-lg">
             <Overview/>
-            {move||chat.paired().then(||view!{
+            {move||paired.get().then(||view!{
                 <div class="card money-sort">
                     <h3 class="card-title">"Payment categories"</h3>
                     <p class="t-sm muted">"Wren can sort uncategorised payments across synced months. Uncertain matches stay for review."</p>
@@ -298,6 +310,11 @@ fn MonthView(currency: String, categories: Vec<Category>) -> impl IntoView {
                 <h2>{move || month.get().format("%B %Y").to_string()}</h2>
                 <IconButton icon=icondata::LuChevronRight label="Next month" on_click=Callback::new(move |_| shift(1))/>
             </div>
+            {move || (month.get() != newest && newest != this_month()).then(|| view! {
+                <Button variant=Variant::Ghost on_click=Callback::new(move |_| { month.set(newest); MONTH.with(|m| m.set(Some(newest))); })>
+                    {format!("Latest transactions: {}", newest.format("%B %Y"))}
+                </Button>
+            })}
             {move || match data.get() {
                 None => view! { <Loading rows=3/> }.into_any(),
                 Some(Err(e)) => view! { <ErrorState message=e on_retry=Callback::new(move |_| ctx.refresh.update(|n| *n += 1))/> }.into_any(),
@@ -326,10 +343,69 @@ fn MonthView(currency: String, categories: Vec<Category>) -> impl IntoView {
                             }).collect_view()}
                         </div>
                     }.into_any(),
-                    _ => view! { <p class="muted t-sm">"Import a bank CSV with the upload button above."</p> }.into_any(),
+                    _ => view! { <p class="muted t-sm">"Bank CSV files you import with the upload button show here."</p> }.into_any(),
                 }}
             </section>
+            {move || paired.get().then(|| view! { <FinanceServerCard latest=latest/> })}
         </div>
+    }
+}
+
+/// Where the hub gets transactions from. Shown when paired.
+#[component]
+fn FinanceServerCard(latest: Option<NaiveDate>) -> impl IntoView {
+    let ctx = use_ctx();
+    let url = RwSignal::new(String::new());
+    let token = RwSignal::new(String::new());
+    let busy = RwSignal::new(false);
+    let server = RwSignal::new(None::<Result<FinanceServer, String>>);
+    spawn_local(async move {
+        server.set(Some(ipc::call0("hub_finance_server").await));
+    });
+    let send = move |new: FinanceServer| {
+        busy.set(true);
+        spawn_local(async move {
+            let args = json!({ "server": new });
+            match ipc::call::<_, FinanceServer>("hub_finance_server_set", &args).await {
+                Ok(s) => {
+                    server.set(Some(Ok(s)));
+                    token.set(String::new());
+                    info(ctx, "Finance server saved");
+                    ctx.refresh.update(|n| *n += 1);
+                }
+                Err(e) => ctx.error(e),
+            }
+            busy.set(false);
+        });
+    };
+    view! {
+        <Card title="Finance server">
+            <div class="stack">
+                {latest.map(|d| view! { <p class="t-sm">{format!("Latest transaction: {}", d.format("%-d %b %Y"))}</p> })}
+                <p class="muted t-sm">"Your hub reads transactions from your own finance server, which needs Ada Finance's read-only API."</p>
+                {move || match server.get() {
+                    None => view! { <Loading rows=1/> }.into_any(),
+                    Some(Err(e)) if e.contains("(404)") => view! { <p class="muted t-sm">"Update your hub to set a server here."</p> }.into_any(),
+                    Some(Err(e)) => view! { <p class="error-text" role="alert">{e}</p> }.into_any(),
+                    Some(Ok(s)) => {
+                        let custom = !s.url.is_empty();
+                        view! {
+                            <p class="t-sm">{if custom { s.url.clone() } else { "Using the hub's default server".into() }}</p>
+                            {(!s.status.is_empty()).then(|| view! { <p class="muted t-sm">{format!("Last check: {}", s.status)}</p> })}
+                            {custom.then(|| view! { <Button variant=Variant::Secondary disabled=busy on_click=Callback::new(move |_| send(FinanceServer::default()))>"Use the default"</Button> })}
+                        }.into_any()
+                    }
+                }}
+                <TextField label="Server address" value=url placeholder="https://…"/>
+                <TextField label="Read-only token" value=token input_type="password" hint="Sent to your hub and stored there."/>
+                <Button disabled=Signal::derive(move || busy.get() || url.get().trim().is_empty() || token.get().is_empty())
+                    on_click=Callback::new(move |_| send(FinanceServer {
+                        url: url.get_untracked(),
+                        token: token.get_untracked(),
+                        status: String::new(),
+                    }))>"Connect"</Button>
+            </div>
+        </Card>
     }
 }
 

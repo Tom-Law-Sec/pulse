@@ -7,6 +7,7 @@ mod garmin;
 mod habits_cmd;
 mod health_connect;
 mod hub_cmd;
+mod news_cmd;
 mod notes_cmd;
 mod nutrition_cmd;
 mod voice_cmd;
@@ -247,11 +248,18 @@ pub fn run() {
             hub_cmd::hub_pair,
             hub_cmd::hub_unpair,
             hub_cmd::hub_battery,
+            hub_cmd::hub_providers,
+            hub_cmd::hub_provider_set,
+            hub_cmd::hub_finance_server,
+            hub_cmd::hub_finance_server_set,
             hub_cmd::hub_sync_now,
             hub_cmd::hub_tick,
             hub_cmd::hub_conflicts,
             nutrition_cmd::barcode_scan,
             data_cmd::demo_load,
+            news_cmd::news_topics,
+            news_cmd::news_set_topics,
+            news_cmd::news_feed,
             data_cmd::backup_export,
             data_cmd::backup_pick,
             data_cmd::backup_restore,

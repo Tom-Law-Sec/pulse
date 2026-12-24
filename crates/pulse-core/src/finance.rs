@@ -206,11 +206,33 @@ impl Db {
         Ok(())
     }
 
-    /// The user's main currency, if chosen. Never guessed.
+    /// The user's main currency: the chosen one, else the one their transactions are mostly in
+    /// (the choice is per device, so a newly synced phone has none). Never guessed from nothing.
     pub fn currency(&self) -> Result<Option<String>, Error> {
-        Ok(self
+        if let Some(c) = self
             .setting("finance.currency")?
-            .filter(|c| valid_currency(c)))
+            .filter(|c| valid_currency(c))
+        {
+            return Ok(Some(c));
+        }
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT currency FROM transactions WHERE deleted_at IS NULL
+                 GROUP BY currency ORDER BY count(*) DESC, currency LIMIT 1",
+                [],
+                |r| r.get(0),
+            )
+            .optional()?)
+    }
+
+    /// The date of the newest transaction in this currency.
+    pub fn latest_transaction_date(&self, currency: &str) -> Result<Option<NaiveDate>, Error> {
+        Ok(self.conn.query_row(
+            "SELECT max(local_date) FROM transactions WHERE deleted_at IS NULL AND currency = ?1",
+            [currency],
+            |r| r.get(0),
+        )?)
     }
 
     pub fn set_currency(&mut self, code: &str, source: Source) -> Result<(), Error> {
@@ -705,6 +727,25 @@ impl Db {
         Ok(out)
     }
 
+    /// The uncategorised transactions of one payee, matched as `uncategorised_groups` groups them.
+    pub fn uncategorised_ids(&self, payee: &str, direction: &str) -> Result<Vec<String>, Error> {
+        let mut st = self.conn.prepare(
+            "SELECT id, payee FROM transactions
+             WHERE deleted_at IS NULL AND category_id IS NULL AND direction = ?1",
+        )?;
+        let want = csv_import::normalise_desc(payee);
+        let mut ids = Vec::new();
+        for row in st.query_map([direction], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+        })? {
+            let (id, p) = row?;
+            if csv_import::normalise_desc(&p) == want {
+                ids.push(id);
+            }
+        }
+        Ok(ids)
+    }
+
     // ------------------------------------------------------------ snapshots (D47)
 
     /// Stores the latest copy of one finance-app view. Returns false when nothing changed.
@@ -1184,5 +1225,44 @@ mod tests {
         ] {
             assert!(validate_tx(&bad).is_err(), "{bad:?}");
         }
+    }
+}
+
+#[cfg(test)]
+mod visible_tests {
+    use crate::{Db, Source};
+    use pulse_types::{Direction, TxInput};
+
+    #[test]
+    fn a_synced_phone_shows_its_money_without_being_asked_a_currency() {
+        let mut db = Db::open_in_memory().unwrap();
+        assert_eq!(db.currency().unwrap(), None, "nothing to go on");
+        for (date, currency) in [
+            ("2026-11-23", "GBP"),
+            ("2026-10-01", "GBP"),
+            ("2026-12-01", "EUR"),
+        ] {
+            let t = TxInput {
+                local_date: date.parse().unwrap(),
+                amount_minor: 100,
+                currency: currency.into(),
+                direction: Direction::Out,
+                category_id: None,
+                payee: "Shop".into(),
+                note: String::new(),
+            };
+            db.create_transaction(&t, Source::Ui).unwrap();
+        }
+        assert_eq!(db.currency().unwrap().as_deref(), Some("GBP"));
+        assert_eq!(
+            db.latest_transaction_date("GBP").unwrap(),
+            "2026-11-23".parse().ok()
+        );
+        db.set_currency("EUR", Source::Ui).unwrap();
+        assert_eq!(
+            db.currency().unwrap().as_deref(),
+            Some("EUR"),
+            "a choice wins"
+        );
     }
 }

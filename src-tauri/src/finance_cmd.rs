@@ -23,14 +23,22 @@ const HEAD_ROWS: usize = 30;
 pub struct FinanceSetup {
     currency: Option<String>,
     categories: Vec<Category>,
+    /// Newest transaction, so the screen doesn't open on an empty month.
+    latest: Option<NaiveDate>,
 }
 
 #[tauri::command(rename_all = "snake_case")]
 pub fn finance_setup(db: State<'_, DbState>) -> Result<FinanceSetup, String> {
     with(&db, |d| {
+        let currency = d.currency()?;
+        let latest = match &currency {
+            Some(c) => d.latest_transaction_date(c)?,
+            None => None,
+        };
         Ok(FinanceSetup {
-            currency: d.currency()?,
+            currency,
             categories: d.categories()?,
+            latest,
         })
     })
 }

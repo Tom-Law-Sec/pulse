@@ -584,18 +584,67 @@ impl Db {
         }
         let schema = Schema::load(&self.conn)?;
         let mut rows = Vec::new();
+        let mut sent = std::collections::HashSet::new();
         for (entity, id, source) in picked {
-            let t = schema.get(&entity)?;
-            if let Some(row) = read(&self.conn, t, &id)? {
-                rows.push(SyncRow {
-                    entity,
-                    id,
-                    source,
-                    row,
-                });
-            }
+            self.with_parents(&schema, entity, id, source, upto, &mut sent, &mut rows)?;
         }
         Ok(SyncBatch { rows, upto, more })
+    }
+
+    /// Adds one row to a batch, after any parent it points to that sorts later than the batch
+    /// (edited since): the receiver applies a batch at a time and checks foreign keys.
+    /// A loop, not recursion: `workouts.merged_into` chains have no depth limit.
+    #[allow(clippy::too_many_arguments)]
+    fn with_parents(
+        &self,
+        schema: &Schema,
+        entity: String,
+        id: String,
+        source: String,
+        upto: i64,
+        sent: &mut std::collections::HashSet<(String, String)>,
+        rows: &mut Vec<SyncRow>,
+    ) -> Result<(), Error> {
+        // Each row found is kept after its parents by emitting the finds in reverse.
+        let mut todo = vec![(entity, id, source)];
+        let mut found = Vec::new();
+        while let Some((entity, id, source)) = todo.pop() {
+            if !sent.insert((entity.clone(), id.clone())) {
+                continue;
+            }
+            let t = schema.get(&entity)?;
+            let Some(row) = read(&self.conn, t, &id)? else {
+                continue;
+            };
+            for (child, col, parent) in &schema.refs {
+                let (Some(parent), Some(pid)) = (parent, row.get(col).and_then(Value::as_str))
+                else {
+                    continue;
+                };
+                if *child != t.name || !SYNCED.contains(&parent.as_str()) {
+                    continue;
+                }
+                let later: Option<String> = self
+                    .conn
+                    .query_row(
+                        "SELECT source FROM change_log WHERE entity = ?1 AND entity_id = ?2 AND seq > ?3 ORDER BY seq DESC LIMIT 1",
+                        params![parent, pid, upto],
+                        |r| r.get(0),
+                    )
+                    .optional()?;
+                if let Some(source) = later {
+                    todo.push((parent.clone(), pid.to_string(), source));
+                }
+            }
+            found.push(SyncRow {
+                entity,
+                id,
+                source,
+                row,
+            });
+        }
+        rows.extend(found.into_iter().rev());
+        Ok(())
     }
 
     /// Applies `peer`'s rows in one transaction (all or nothing). `since` is the last local
@@ -711,5 +760,56 @@ impl Db {
             .query_row("SELECT COALESCE(MAX(seq), 0) FROM change_log", [], |r| {
                 r.get(0)
             })?)
+    }
+}
+
+#[cfg(test)]
+mod parent_order_tests {
+    use super::*;
+
+    #[test]
+    fn a_parent_edited_later_still_arrives_first() {
+        let mut hub = Db::open_in_memory().unwrap();
+        let cat = hub
+            .create_category(
+                &pulse_types::CategoryInput {
+                    name: "Parent test".into(),
+                    kind: pulse_types::Direction::Out,
+                    colour: "#112233".into(),
+                    icon: "x".into(),
+                    budget_minor: None,
+                },
+                crate::Source::Ui,
+            )
+            .unwrap();
+        let input: pulse_types::TxInput = serde_json::from_value(serde_json::json!({
+            "local_date": "2026-12-01", "amount_minor": 100, "currency": "GBP",
+            "direction": "out", "payee": "Shop", "note": "", "category_id": cat
+        }))
+        .unwrap();
+        hub.create_transaction(&input, crate::Source::Ui).unwrap();
+        // An edit to the category leaves only a log entry after its transaction.
+        // As on the live hub, where its earlier entry is gone.
+        hub.conn
+            .execute("DELETE FROM change_log WHERE entity_id = ?1", [&cat])
+            .unwrap();
+        hub.conn
+            .execute(
+                "INSERT INTO change_log (entity, entity_id, op, source, at) VALUES ('categories', ?1, 'update', 'ui', '2026-12-02T00:00:00.000Z')",
+                [&cat],
+            )
+            .unwrap();
+        for page in [1, 500] {
+            let mut phone = Db::open_in_memory().unwrap();
+            let mut since = 0;
+            loop {
+                let b = hub.sync_changes(since, "phone", page).unwrap();
+                phone.sync_apply(&b.rows, "hub", 0).unwrap();
+                since = b.upto;
+                if !b.more {
+                    break;
+                }
+            }
+        }
     }
 }

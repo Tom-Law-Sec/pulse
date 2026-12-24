@@ -12,6 +12,8 @@
     <string name="w_desc_finance">Spending, budget and net worth, hidden until you allow it</string>
     <string name="w_name_agenda">Pulse Calendar and tasks</string>
     <string name="w_desc_agenda">Upcoming events and tasks</string>
+    <string name="w_name_heatmap">Pulse Habit heatmap</string>
+    <string name="w_desc_heatmap">Your year of habits and workouts, with consistency</string>
     <string name="w_name_capture">Pulse Quick capture</string>
     <string name="w_desc_capture">New note, task, expense or meal</string>
     <string name="w_name_wren">Pulse Wren</string>

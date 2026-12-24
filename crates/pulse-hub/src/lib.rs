@@ -1486,6 +1486,22 @@ pub(crate) fn chat_routes() -> Router<Arc<Hub>> {
         .merge(voice::routes())
 }
 
+async fn finance_server_route(
+    State(hub): State<Arc<Hub>>,
+) -> axum::Json<pulse_types::FinanceServer> {
+    axum::Json(ada::current(&hub))
+}
+
+async fn finance_server_set_route(
+    State(hub): State<Arc<Hub>>,
+    axum::Json(new): axum::Json<pulse_types::FinanceServer>,
+) -> Result<axum::Json<pulse_types::FinanceServer>, (axum::http::StatusCode, String)> {
+    ada::connect(&hub, &new)
+        .await
+        .map(axum::Json)
+        .map_err(|e| (axum::http::StatusCode::BAD_REQUEST, e))
+}
+
 async fn phone_auth(
     State(hub): State<Arc<Hub>>,
     mut req: axum::extract::Request,
@@ -1522,6 +1538,15 @@ pub fn router(hub: Arc<Hub>) -> Router {
         .route("/v1/messages/{id}/answer", post(answer))
         .route("/v1/settings", post(settings))
         .route("/v1/chat/send", post(chat::send_route))
+        // Phone only: these are not in the routes Vela shares.
+        .route(
+            "/v1/providers",
+            get(chat::providers_route).post(chat::provider_set_route),
+        )
+        .route(
+            "/v1/finance-server",
+            get(finance_server_route).post(finance_server_set_route),
+        )
         .route("/v1/approvals/{id}/answer", post(ops::answer_route))
         .route("/v1/ops/stop", post(ops::stop_route))
         .route_layer(axum::middleware::from_fn_with_state(

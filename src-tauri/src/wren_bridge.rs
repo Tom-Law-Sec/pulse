@@ -230,6 +230,24 @@ pub fn widgets(dir: &str, today: &str, tz: &str, now_hm: &str, days: u32) -> Str
     .to_string()
 }
 
+/// One heatmap widget: `spec` is its choices, `{"habits":[ids],"workouts":bool}`.
+pub fn widget_heat(dir: &str, today: &str, spec: &str) -> String {
+    let _swap = crate::hub_cmd::DB_SWAP
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let spec: serde_json::Value = serde_json::from_str(spec).unwrap_or_default();
+    let ids: Vec<String> = serde_json::from_value(spec["habits"].clone()).unwrap_or_default();
+    let workouts = spec["workouts"].as_bool().unwrap_or(false);
+    let data = day(today)
+        .zip(open_existing(dir))
+        .and_then(|(d, db)| db.widget_heat(d, &ids, workouts).ok());
+    match data {
+        Some(data) => json!({ "ok": true, "data": data }),
+        None => json!({ "ok": false }),
+    }
+    .to_string()
+}
+
 /// One widget tap. Waits for a running sync or restore instead of dropping the tap.
 pub fn widget_action(dir: &str, action: &str, today: &str) -> String {
     let done = || {
@@ -387,6 +405,20 @@ mod jni_glue {
         let (d, t) = (s(&mut env, &dir), s(&mut env, &today));
         let (z, n) = (s(&mut env, &tz), s(&mut env, &now));
         let v = super::widgets(&d, &t, &z, &n, days.max(1) as u32);
+        out(&mut env, v)
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_dev_pulse_tracker_WrenBridge_widgetHeat<'a>(
+        mut env: JNIEnv<'a>,
+        _: JClass<'a>,
+        dir: JString<'a>,
+        today: JString<'a>,
+        spec: JString<'a>,
+    ) -> jstring {
+        let (d, t) = (s(&mut env, &dir), s(&mut env, &today));
+        let c = s(&mut env, &spec);
+        let v = super::widget_heat(&d, &t, &c);
         out(&mut env, v)
     }
 

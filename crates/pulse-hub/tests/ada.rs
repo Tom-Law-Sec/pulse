@@ -147,7 +147,7 @@ async fn ada_lines_arrive_once_and_deletes_stick() {
     );
 
     // Wren sees the rest grouped by payee and sorts a group at once, undoably.
-    let g = call(&hub, "finance.uncategorised", &json!({})).unwrap();
+    let g = call(&hub, "finance.uncategorised", &json!({ "with_ids": true })).unwrap();
     let groups = g["data"].as_array().unwrap();
     assert_eq!(
         (groups[0]["payee"].as_str(), groups[0]["count"].as_i64()),

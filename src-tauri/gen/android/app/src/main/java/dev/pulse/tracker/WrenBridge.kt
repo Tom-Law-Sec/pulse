@@ -16,6 +16,7 @@ object WrenBridge {
   @JvmStatic external fun widgetAction(dir: String, action: String, today: String): String
   @JvmStatic external fun widgetSync(dir: String, token: String): Boolean
   @JvmStatic external fun widgetsPlaced(dir: String, summary: String)
+  @JvmStatic external fun widgetHeat(dir: String, today: String, spec: String): String
   /** Blocks until the next message (the stream stays open between calls). */
   @JvmStatic external fun listen(dir: String, token: String, after: Long): String
   /** Ends a blocked [listen]. */

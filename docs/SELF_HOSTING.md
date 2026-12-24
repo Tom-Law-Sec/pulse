@@ -16,7 +16,7 @@ Connect Android and the server to the same private VPN, such as NetBird or Tails
 ## Install
 
 ```sh
-git clone --branch v0.1.11 --depth 1 https://github.com/Tom-Law-Sec/pulse.git
+git clone --branch v0.1.13 --depth 1 https://github.com/Tom-Law-Sec/pulse.git
 cd pulse
 python3 scripts/pulse-server check
 python3 scripts/pulse-server install
@@ -53,6 +53,8 @@ Add any combination of the following providers. Use a separate API key with a sp
 | Google Gemini | [Google AI Studio](https://aistudio.google.com/apikey) | `pulse-server provider gemini YOUR_GEMINI_MODEL_ID` |
 
 Use the full path `~/.local/bin/pulse-server` if needed. Enter a text model ID from your account and paste the key at the hidden prompt. Provider changes restart this user service. Choose a quiet time. The key stays in a mode-0600 file in the server account. Protect that account and the disk. Use `pulse-server disable gemini` or the corresponding provider name to remove the local key. Revoke compromised keys with the provider too.
+
+If you installed before this version, run `pulse-server install` again once. You can also connect a provider from a paired phone: **Settings → Wren hub → Your AI provider**. **Other server** takes any OpenAI-compatible address, such as OpenRouter or a model on the hub itself (`http://` is accepted only for `127.0.0.1` or `localhost`). The phone does not keep the key.
 
 In **Wren → + → Model for this chat** choose a provider. The choice persists for the conversation. Start a new conversation to keep topics separate. The usual default is inactive in direct cloud mode. A provider receives the current owner message and at most 12 preceding text entries within a 24,000-byte history budget. Context stops at a different provider or model, a system message, a tool call or a file. Text you paste is included. No raw tracker queries, attachments, commands, approval cards or agent tools are sent automatically. Replies arrive as completed text. Stopping a reply cannot undo a request the provider already received.
 

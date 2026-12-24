@@ -222,18 +222,6 @@ async fn main() {
                 eprintln!("pulse-hub: checking home-server and media-server every 5 minutes");
                 tokio::spawn(pulse_hub::monitor::run(hub.clone()));
             }
-            // shortcut: retries until the NetBird address exists instead of IP_FREEBIND; switch
-            // to a socket2 FREEBIND bind if start-up delay ever matters.
-            let listener = loop {
-                match tokio::net::TcpListener::bind(&bind).await {
-                    Ok(l) => break l,
-                    Err(e) => {
-                        eprintln!("pulse-hub: can't bind {bind} yet ({e}); retrying in 5 s");
-                        tokio::time::sleep(Duration::from_secs(5)).await;
-                    }
-                }
-            };
-            eprintln!("pulse-hub: listening on https://{bind}/");
             match wren_socket {
                 #[cfg(unix)]
                 Some(path) => {
@@ -313,13 +301,24 @@ async fn main() {
                 eprintln!("pulse-hub: chats are summed up and cleared at {at} (phone's clock)");
                 tokio::spawn(pulse_hub::nightly::run(hub.clone(), t, share));
             }
-            match finance {
-                Some(f) => {
-                    let key = pulse_hub::ada::read_key(&f).unwrap_or_else(|e| fail(e));
-                    tokio::spawn(pulse_hub::ada::run(hub.clone(), key));
-                }
-                None => eprintln!("pulse-hub: Ada Finance import off (no --finance)"),
+            let key = finance.map(|f| pulse_hub::ada::read_key(&f).unwrap_or_else(|e| fail(e)));
+            if key.is_none() {
+                eprintln!("pulse-hub: no --finance token; a finance server can be set in the app");
             }
+            tokio::spawn(pulse_hub::ada::run(hub.clone(), key));
+            // Last: the VPN can take minutes after a boot, and Wren's local sockets mustn't wait for it.
+            // shortcut: retries until the NetBird address exists instead of IP_FREEBIND; switch
+            // to a socket2 FREEBIND bind if start-up delay ever matters.
+            let listener = loop {
+                match tokio::net::TcpListener::bind(&bind).await {
+                    Ok(l) => break l,
+                    Err(e) => {
+                        eprintln!("pulse-hub: can't bind {bind} yet ({e}); retrying in 5 s");
+                        tokio::time::sleep(Duration::from_secs(5)).await;
+                    }
+                }
+            };
+            eprintln!("pulse-hub: listening on https://{bind}/");
             tokio::select! {
                 _ = serve(listener, tls, router(hub)) => {}
                 _ = tokio::signal::ctrl_c() => eprintln!("pulse-hub: stopping"),

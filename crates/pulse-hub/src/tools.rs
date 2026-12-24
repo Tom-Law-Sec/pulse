@@ -159,8 +159,8 @@ fn tools() -> Vec<Tool> {
         },
         Tool {
             name: "finance.uncategorised",
-            description: "Uncategorised transactions grouped by payee, biggest group first, with their ids. Sort them with finance.categorise (or finance.add_rule for payees that recur).",
-            props: props!("limit": {"type": "integer"}),
+            description: "Uncategorised transactions grouped by payee, biggest group first. Sort them with finance.categorise items (or finance.add_rule for payees that recur). with_ids adds transaction ids, rarely needed.",
+            props: props!("limit": {"type": "integer"}, "with_ids": {"type": "boolean"}),
             required: &[],
         },
         Tool {
@@ -394,9 +394,9 @@ fn tools() -> Vec<Tool> {
         },
         Tool {
             name: "finance.categorise",
-            description: "Set the category of up to 500 transactions at once (category_id from finance.categories; omit it to clear). Undoable as one action.",
-            props: props!("ids": {"type": "array", "items": {"type": "string"}}, "category_id": {"type": "string"}),
-            required: &["ids"],
+            description: "Sort spending. Best: items, a list of {payee, category}, using the payee text from finance.uncategorised and the category's name; every uncategorised transaction of that payee gets it. Up to 100 items a call. Or ids (from with_ids) with category (name or id; omit to clear). Undoable as one action.",
+            props: props!("items": {"type": "array", "items": {"type": "object", "properties": {"payee": {"type": "string"}, "category": {"type": "string"}}, "required": ["payee", "category"]}}, "ids": {"type": "array", "items": {"type": "string"}}, "category": {"type": "string"}, "category_id": {"type": "string"}),
+            required: &[],
         },
         Tool {
             name: "finance.restore_transaction",
@@ -697,6 +697,88 @@ fn wrap(hub: &Hub, data: Value) -> Value {
         "notice": DATA_NOTICE,
         "data": data,
     })
+}
+
+/// A category by id or by name, however it is capitalised. The error lists what there is.
+fn category(d: &Db, given: &str) -> Result<(String, &'static str), String> {
+    let all = d.categories().map_err(e)?;
+    let want = given.trim();
+    match all
+        .iter()
+        .find(|c| c.id == want || c.name.eq_ignore_ascii_case(want))
+    {
+        Some(c) => Ok((c.id.clone(), c.kind.as_str())),
+        None => Err(format!(
+            "No category called \"{want}\". Use one of: {}. Or make it with finance.add_category.",
+            all.iter()
+                .map(|c| c.name.as_str())
+                .collect::<Vec<_>>()
+                .join(", ")
+        )),
+    }
+}
+
+fn categorise(hub: &Hub, a: &Value) -> Result<Value, String> {
+    #[derive(serde::Deserialize)]
+    struct Item {
+        payee: String,
+        category: String,
+    }
+    const NAME: &str = "finance.categorise";
+    let Some(items) = opt::<Vec<Item>>(a, "items")? else {
+        let ids: Vec<String> = get(a, "ids")?;
+        let given = match opt::<String>(a, "category")? {
+            Some(c) => Some(c),
+            None => opt(a, "category_id")?,
+        };
+        let cat = match given {
+            Some(c) => Some(category(&*db(hub)?, &c)?.0),
+            None => None,
+        };
+        return write(
+            hub,
+            NAME,
+            a,
+            format!("Categorise {} transactions", ids.len()),
+            |d| d.set_transactions_category(&ids, cat.as_deref(), Source::Wren),
+        );
+    };
+    if items.is_empty() || items.len() > 100 {
+        return Err("Give 1-100 items.".into());
+    }
+    let (mut plan, mut unmatched) = (Vec::new(), Vec::new());
+    {
+        let d = db(hub)?;
+        for it in &items {
+            let (cat, direction) = category(&d, &it.category)?;
+            let ids = d.uncategorised_ids(&it.payee, direction).map_err(e)?;
+            match ids.is_empty() {
+                true => unmatched.push(it.payee.clone()),
+                false => plan.push((cat, ids)),
+            }
+        }
+    }
+    let total: usize = plan.iter().map(|(_, ids)| ids.len()).sum();
+    if total == 0 {
+        return Err("None of those payees has an uncategorised transaction.".into());
+    }
+    let mut r = write(
+        hub,
+        NAME,
+        a,
+        format!("Categorise {total} transactions"),
+        |d| {
+            let mut n = 0;
+            for (cat, ids) in &plan {
+                for some in ids.chunks(500) {
+                    n += d.set_transactions_category(some, Some(cat), Source::Wren)?;
+                }
+            }
+            Ok(n)
+        },
+    )?;
+    r["unmatched_payees"] = json!(unmatched);
+    Ok(r)
 }
 
 fn write<T: Serialize>(
@@ -1178,7 +1260,14 @@ fn dispatch(hub: &Hub, name: &str, args: &Value) -> Result<Value, String> {
         "finance.uncategorised" => {
             let n = opt::<usize>(a, "limit")?.unwrap_or(50).min(500);
             // Locks are released before wrap() takes the store lock.
-            let v = Value::from(db(hub)?.uncategorised_groups(n).map_err(e)?);
+            let mut groups = db(hub)?.uncategorised_groups(n).map_err(e)?;
+            // Ids are long and a small model miscopies them: only on request.
+            if !opt::<bool>(a, "with_ids")?.unwrap_or(false) {
+                for g in groups.iter_mut().filter_map(Value::as_object_mut) {
+                    g.remove("ids");
+                }
+            }
+            let v = Value::from(groups);
             Ok(wrap(hub, v))
         }
         "finance.categories" => {
@@ -1548,17 +1637,7 @@ fn dispatch(hub: &Hub, name: &str, args: &Value) -> Result<Value, String> {
                 |d| d.update_transaction(&id, &t, Source::Wren),
             )
         }
-        "finance.categorise" => {
-            let ids: Vec<String> = get(a, "ids")?;
-            let cat: Option<String> = opt(a, "category_id")?;
-            write(
-                hub,
-                name,
-                a,
-                format!("Categorise {} transactions", ids.len()),
-                |d| d.set_transactions_category(&ids, cat.as_deref(), Source::Wren),
-            )
-        }
+        "finance.categorise" => categorise(hub, a),
         "finance.restore_transaction" => {
             let id: String = get(a, "id")?;
             write(hub, name, a, "Restore transaction".into(), |d| {

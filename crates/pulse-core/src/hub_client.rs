@@ -3,9 +3,10 @@
 
 use crate::{Db, Error};
 use pulse_types::{
-    ApprovalCard, ChatEntry, ChatFile, ChatHit, ChatLive, ChatModel, Conversation, ConversationNew,
-    ConversationPatch, HubHealth, PairReply, PairRequest, PullReply, PushReply, PushRequest,
-    RegenerateRequest, SendRequest, SyncBatch, WrenAnswer, WrenMessage,
+    ApprovalCard, ChatEntry, ChatFile, ChatHit, ChatLive, ChatModel, CloudProvider, Conversation,
+    ConversationNew, ConversationPatch, FinanceServer, HubHealth, PairReply, PairRequest,
+    PullReply, PushReply, PushRequest, RegenerateRequest, SendRequest, SyncBatch, WrenAnswer,
+    WrenMessage,
 };
 use rustls::DigitallySignedStruct;
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
@@ -629,6 +630,33 @@ impl HubClient {
         let mut u = self.url("/v1/chat/search");
         u.query_pairs_mut().append_pair("q", text);
         self.ask(self.http.get(u)).await
+    }
+
+    /// AI providers connected to the hub (cloud mode). Keys are never returned.
+    pub async fn providers(&self) -> Result<Vec<CloudProvider>, HubError> {
+        self.ask(self.http.get(self.url("/v1/providers"))).await
+    }
+
+    /// Connects, replaces or (with no model) removes a provider.
+    pub async fn provider_set(&self, p: &CloudProvider) -> Result<Vec<CloudProvider>, HubError> {
+        self.ask(self.http.post(self.url("/v1/providers")).json(p))
+            .await
+    }
+
+    pub async fn finance_server(&self) -> Result<FinanceServer, HubError> {
+        self.ask(self.http.get(self.url("/v1/finance-server")))
+            .await
+    }
+
+    /// The hub imports from it before saving, so this can take a while.
+    pub async fn finance_server_set(&self, s: &FinanceServer) -> Result<FinanceServer, HubError> {
+        self.ask(
+            self.http
+                .post(self.url("/v1/finance-server"))
+                .timeout(Duration::from_secs(120))
+                .json(s),
+        )
+        .await
     }
 
     pub async fn chat_models(&self) -> Result<Vec<ChatModel>, HubError> {

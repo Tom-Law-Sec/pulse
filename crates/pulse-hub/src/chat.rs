@@ -23,8 +23,8 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use futures_util::{Stream, StreamExt};
 use pulse_types::{
-    ApprovalCard, ChatEntry, ChatLive, ChatModel, ConversationPatch, MAIN, RegenerateRequest,
-    SendRequest,
+    ApprovalCard, ChatEntry, ChatLive, ChatModel, CloudProvider, ConversationPatch, MAIN,
+    RegenerateRequest, SendRequest,
 };
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -559,6 +559,14 @@ impl Chat {
                 s.set_turn(&t.id, state, None)?;
                 if let Some((role, text)) = line {
                     let id = s.log_add_in(&t.conversation, role, text, None, Some(&t.id), true)?;
+                    rebroadcast(s, &c.live, id)?;
+                }
+                // Such a session fails every turn from now on. Without it the next one starts
+                // from the chat's own record.
+                if state == "failed" && r.as_ref().is_err_and(|e| too_long(e)) {
+                    s.set_session(&t.conversation, "")?;
+                    let id =
+                        s.log_add_in(&t.conversation, "system", FRESH, None, Some(&t.id), true)?;
                     rebroadcast(s, &c.live, id)?;
                 }
                 c.pump(s)
@@ -1202,6 +1210,30 @@ async fn regenerate_route(
     ))
 }
 
+const NOT_CLOUD: &str = "This hub runs a local agent, so providers aren't set here.";
+
+pub(crate) async fn providers_route(
+    State(hub): State<Arc<Hub>>,
+) -> Result<Json<Vec<CloudProvider>>, ApiError> {
+    let cloud = configured(&hub)?.hermes.cloud.as_ref();
+    let cloud = cloud.ok_or_else(|| refused((StatusCode::CONFLICT, NOT_CLOUD.into())))?;
+    Ok(Json(cloud.connected()))
+}
+
+pub(crate) async fn provider_set_route(
+    State(hub): State<Arc<Hub>>,
+    Json(new): Json<CloudProvider>,
+) -> Result<Json<Vec<CloudProvider>>, ApiError> {
+    let chat = configured(&hub)?;
+    let cloud = chat.hermes.cloud.as_ref();
+    let cloud = cloud.ok_or_else(|| refused((StatusCode::CONFLICT, NOT_CLOUD.into())))?;
+    cloud
+        .set(&new)
+        .map_err(|e| refused((StatusCode::UNPROCESSABLE_ENTITY, e)))?;
+    *chat.models.lock().await = None;
+    Ok(Json(cloud.connected()))
+}
+
 async fn models_route(State(hub): State<Arc<Hub>>) -> Result<Json<Vec<ChatModel>>, ApiError> {
     Ok(Json(configured(&hub)?.models().await.map_err(refused)?))
 }
@@ -1418,5 +1450,36 @@ mod name_tests {
         let s = crate::files::shown_name(&n).to_string().to_lowercase();
         assert!(!s.contains("[from the hub") && !s.contains("<<<") && !s.contains(">>>"));
         assert!(s.len() < 400, "{}", s.len());
+    }
+}
+
+const FRESH: &str =
+    "That session had grown too long, so I started a fresh one. Send your last request again.";
+
+/// Hermes or the model server saying the conversation no longer fits.
+fn too_long(e: &str) -> bool {
+    let e = e.to_ascii_lowercase();
+    [
+        "grown too long",
+        "context window",
+        "context length exceeded",
+        "cannot compress further",
+    ]
+    .iter()
+    .any(|m| e.contains(m))
+}
+
+#[cfg(test)]
+mod too_long_tests {
+    #[test]
+    fn only_a_full_session_counts() {
+        assert!(super::too_long(
+            "This conversation has grown too long for the model to read"
+        ));
+        assert!(super::too_long(
+            "request exceeds the context window: prompt (9 tokens)"
+        ));
+        assert!(!super::too_long("cannot reach Wren"));
+        assert!(!super::too_long("lost connection to Wren"));
     }
 }

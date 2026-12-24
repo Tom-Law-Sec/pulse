@@ -400,7 +400,10 @@ impl Db {
         rows.into_iter().map(finish_habit).collect()
     }
 
-    fn history(&self, h: &Habit) -> Result<(History, BTreeMap<NaiveDate, Vec<bool>>), Error> {
+    pub(crate) fn history(
+        &self,
+        h: &Habit,
+    ) -> Result<(History, BTreeMap<NaiveDate, Vec<bool>>), Error> {
         let mut stmt = self.conn.prepare(
             "SELECT effective_from, schedule_json FROM habit_schedule_history WHERE habit_id = ?1 AND deleted_at IS NULL ORDER BY effective_from",
         )?;

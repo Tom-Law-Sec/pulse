@@ -7,7 +7,7 @@ use crate::habits_cmd::with;
 use pulse_core::hub_client::{
     HubClient, HubError, hub_pending, hub_queued, hub_sync, is_secret_key, parse_pairing,
 };
-use pulse_types::{HubStatus, SyncConflictEntry};
+use pulse_types::{CloudProvider, HubStatus, SyncConflictEntry};
 use std::sync::atomic::{AtomicU64, Ordering};
 use tauri::{AppHandle, Manager, State};
 use tauri_plugin_scanner::{Mode, ScannerExt};
@@ -142,6 +142,40 @@ pub async fn hub_pair(
     log::info!("hub: paired");
     crate::wren_service(&app, true);
     hub_sync_now(app).await
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub async fn hub_providers(app: AppHandle) -> Result<Vec<CloudProvider>, String> {
+    let hub = client(&app)?.ok_or("Pair with your hub first.")?;
+    hub.providers().await.map_err(|e| e.to_string())
+}
+
+/// The key passes through to the paired hub (pinned certificate) and is not kept on the phone.
+#[tauri::command(rename_all = "snake_case")]
+pub async fn hub_provider_set(
+    app: AppHandle,
+    provider: CloudProvider,
+) -> Result<Vec<CloudProvider>, String> {
+    let hub = client(&app)?.ok_or("Pair with your hub first.")?;
+    hub.provider_set(&provider).await.map_err(|e| e.to_string())
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub async fn hub_finance_server(app: AppHandle) -> Result<pulse_types::FinanceServer, String> {
+    let hub = client(&app)?.ok_or("Pair with your hub first.")?;
+    hub.finance_server().await.map_err(|e| e.to_string())
+}
+
+/// The token passes through to the paired hub and is not kept on the phone.
+#[tauri::command(rename_all = "snake_case")]
+pub async fn hub_finance_server_set(
+    app: AppHandle,
+    server: pulse_types::FinanceServer,
+) -> Result<pulse_types::FinanceServer, String> {
+    let hub = client(&app)?.ok_or("Pair with your hub first.")?;
+    hub.finance_server_set(&server)
+        .await
+        .map_err(|e| e.to_string())
 }
 
 /// Opens Android's "ignore battery optimisation" prompt, so the Wren service isn't paused.

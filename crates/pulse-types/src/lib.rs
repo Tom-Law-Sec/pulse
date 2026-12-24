@@ -1673,6 +1673,21 @@ pub struct ChatModel {
     pub default: bool,
 }
 
+/// An AI provider connected to the hub. `key` only travels towards the hub; an empty `model`
+/// removes the provider. No Debug: it holds a secret.
+#[derive(Clone, Default, Serialize, Deserialize)]
+pub struct CloudProvider {
+    /// "openai", "claude", "gemini" or "custom" (any OpenAI-compatible server).
+    pub vendor: String,
+    #[serde(default)]
+    pub model: String,
+    #[serde(default)]
+    pub key: String,
+    /// Custom servers only.
+    #[serde(default)]
+    pub url: String,
+}
+
 /// One search result. `entry_id` is None when the conversation's title matched.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ChatHit {
@@ -1786,4 +1801,26 @@ mod chat_tests {
         let j = serde_json::to_string(&ev).unwrap();
         assert_eq!(serde_json::from_str::<ChatLive>(&j).unwrap(), ev);
     }
+}
+
+/// One headline of the daily briefing.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NewsItem {
+    pub topic: String,
+    pub title: String,
+    pub link: String,
+    pub published: Option<String>,
+}
+
+/// The finance server the hub imports from. The token only ever travels to the hub.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FinanceServer {
+    /// Empty: the hub's own default.
+    #[serde(default)]
+    pub url: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub token: String,
+    /// The last import's one-line result (counts only).
+    #[serde(default)]
+    pub status: String,
 }

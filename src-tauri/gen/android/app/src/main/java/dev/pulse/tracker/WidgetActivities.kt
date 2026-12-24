@@ -212,7 +212,10 @@ class WidgetConfigActivity : Activity() {
     body.addView(preview)
     val you = if (Build.VERSION.SDK_INT >= 31) listOf("you" to "Material You") else emptyList()
     choices(body, "Theme", listOf("system" to "Follow phone", "dark" to "Dark", "light" to "Light") + you, cfg.theme) { change(cfg.copy(theme = it)) }
-    choices(body, "Accent", listOf("ember" to "Ember", "green" to "Green", "blue" to "Blue", "violet" to "Violet", "graphite" to "Graphite"), cfg.accent) { change(cfg.copy(accent = it)) }
+    val accents = listOf("ember" to "Ember", "green" to "Green") +
+      // The heatmap has the app's two scales only.
+      if (family == WidgetFamily.HEATMAP) emptyList() else listOf("blue" to "Blue", "violet" to "Violet", "graphite" to "Graphite")
+    choices(body, if (family == WidgetFamily.HEATMAP) "Heatmap colour" else "Accent", accents, cfg.accent) { change(cfg.copy(accent = it)) }
     body.addView(label("Background opacity", 13f, muted))
     body.addView(SeekBar(this).apply {
       max = 100
@@ -237,6 +240,10 @@ class WidgetConfigActivity : Activity() {
       }
       WidgetFamily.WREN -> check(body, "Show today's insight", "insights" in cfg.sections) { change(cfg.copy(sections = cfg.sections.with("insights", it))) }
       WidgetFamily.HABITS -> habits(body)
+      WidgetFamily.HEATMAP -> {
+        habits(body)
+        check(body, "Count finished workouts", cfg.workouts) { change(cfg.copy(workouts = it)) }
+      }
       WidgetFamily.FITNESS -> {
         body.addView(label("Activity figures", 13f, muted))
         for ((k, name) in WidgetConfig.METRICS) {

@@ -44,6 +44,7 @@ pub fn TodayScreen() -> impl IntoView {
             <Numbers/>
             <Insights/>
             <LastWorkout/>
+            <crate::news_ui::News/>
         </div>
     }
 }

@@ -8,7 +8,7 @@ use crate::ipc;
 use crate::wren::WrenState;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
-use pulse_types::{HubStatus, SyncConflictEntry};
+use pulse_types::{CloudProvider, HubStatus, SyncConflictEntry};
 use serde_json::json;
 use std::time::Duration;
 
@@ -181,6 +181,8 @@ pub fn HubScreen() -> impl IntoView {
             }
         });
     };
+    // A memo, so a status tick doesn't remount the provider form while it is being typed in.
+    let paired = Memo::new(move |_| hub.0.with(|h| h.as_ref().is_some_and(|h| h.paired)));
     let scan = move |_| {
         error.set(None);
         spawn_local(async move {
@@ -242,6 +244,7 @@ pub fn HubScreen() -> impl IntoView {
                 }
             }}
             {move || error.get().map(|e| view! { <Banner tone=Tone::Error>{e}</Banner> })}
+            {move || paired.get().then(|| view! { <ProviderCard/> })}
             {move || match conflicts.get() {
                 Some(Ok(v)) if !v.is_empty() => view! {
                     <section class="section">
@@ -260,5 +263,88 @@ pub fn HubScreen() -> impl IntoView {
                 _ => ().into_any(),
             }}
         </div>
+    }
+}
+
+const VENDORS: [(&str, &str); 4] = [
+    ("openai", "OpenAI"),
+    ("claude", "Claude"),
+    ("gemini", "Gemini"),
+    ("custom", "Other server"),
+];
+
+/// Connect your own AI provider to the hub (chat only). Shown when paired.
+#[component]
+fn ProviderCard() -> impl IntoView {
+    let vendor = RwSignal::new("openai");
+    let model = RwSignal::new(String::new());
+    let key = RwSignal::new(String::new());
+    let url = RwSignal::new(String::new());
+    let busy = RwSignal::new(false);
+    let list = RwSignal::new(None::<Result<Vec<CloudProvider>, String>>);
+    spawn_local(async move {
+        list.set(Some(ipc::call0("hub_providers").await));
+    });
+    let send = move |p: CloudProvider| {
+        busy.set(true);
+        spawn_local(async move {
+            let args = json!({ "provider": p });
+            let r = ipc::call::<_, Vec<CloudProvider>>("hub_provider_set", &args).await;
+            busy.set(false);
+            list.set(Some(r));
+        });
+    };
+    let connect = move |_| {
+        send(CloudProvider {
+            vendor: vendor.get_untracked().into(),
+            model: model.get_untracked(),
+            key: key.get_untracked(),
+            url: match vendor.get_untracked() {
+                "custom" => url.get_untracked(),
+                _ => String::new(),
+            },
+        });
+        key.set(String::new());
+    };
+    view! {
+        <Card title="Your AI provider">
+            <div class="stack">
+                <p class="muted t-sm">"Chat with your own model. What you type goes to that provider. It can't read your notes, money or health data."</p>
+                {move || match list.get() {
+                    None => view! { <Loading rows=1/> }.into_any(),
+                    // A hub with its own agent isn't a fault.
+                    Some(Err(e)) if e.contains("local agent") => view! { <p class="muted t-sm">{e}</p> }.into_any(),
+                    // An older hub has no such route.
+                    Some(Err(e)) if e.contains("(404)") => view! { <p class="muted t-sm">"Update your hub to connect a provider here."</p> }.into_any(),
+                    Some(Err(e)) => view! { <p class="error-text" role="alert">{e}</p> }.into_any(),
+                    Some(Ok(v)) => v.into_iter().map(|p| {
+                        let vendor = p.vendor.clone();
+                        view! {
+                            <div class="row-wrap">
+                                <span class="t-sm">{format!("Connected: {} · {}", p.vendor, p.model)}</span>
+                                <Button variant=Variant::Secondary disabled=busy on_click=Callback::new(move |_| send(CloudProvider {
+                                    vendor: vendor.clone(), ..Default::default()
+                                }))>"Remove"</Button>
+                            </div>
+                        }
+                    }).collect_view().into_any(),
+                }}
+                <div class="chips" role="group" aria-label="Provider">
+                    {VENDORS.iter().map(|(k, label)| {
+                        let k: &'static str = k;
+                        view! { <Chip label=label.to_string() selected=Signal::derive(move || vendor.get() == k)
+                            on_click=Callback::new(move |_| vendor.set(k))/> }
+                    }).collect_view()}
+                </div>
+                {move || (vendor.get() == "custom").then(|| view! {
+                    <TextField label="Server address" value=url placeholder="https://… (OpenAI-compatible)"/>
+                })}
+                <TextField label="Model name" value=model/>
+                <TextField label="API key" value=key input_type="password"
+                    hint="Sent to your hub and stored there. Leave empty for a server without one."/>
+                <Button disabled=Signal::derive(move || busy.get() || model.get().trim().is_empty())
+                    on_click=Callback::new(connect)>"Connect"</Button>
+            </div>
+        </Card>
     }
 }

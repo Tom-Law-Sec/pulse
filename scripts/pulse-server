@@ -25,6 +25,8 @@ COMMAND = HOME / ".local/bin/pulse-server"
 UNIT = HOME / ".config/systemd/user/pulse-server.service"
 NETWORK = ipaddress.IPv4Network("100.64.0.0/10")
 VENDORS = ("openai", "claude", "gemini")
+# "custom" is connected from the phone; it can be listed and removed here.
+CONNECTED = VENDORS + ("custom",)
 STAMP = "# Managed by pulse-server v1\n"
 
 
@@ -92,8 +94,9 @@ WantedBy=default.target
 def configure(address):
     if UNIT.exists() and not UNIT.read_text().startswith(STAMP):
         raise ValueError("Existing unmanaged pulse-server.service. Refusing to replace it.")
-    cloud = any((PROVIDERS / vendor).is_file() for vendor in VENDORS)
-    atomic(UNIT, unit(address, cloud).encode())
+    # Always cloud mode here (no local agent), so a provider can be connected from the phone.
+    PROVIDERS.mkdir(mode=0o700, parents=True, exist_ok=True)
+    atomic(UNIT, unit(address, True).encode())
     service("daemon-reload")
     service("enable", UNIT.name)
     service("restart", UNIT.name)
@@ -167,7 +170,7 @@ def main():
     add = commands.add_parser("provider")
     add.add_argument("vendor", choices=VENDORS)
     add.add_argument("model")
-    commands.add_parser("disable").add_argument("vendor", choices=VENDORS)
+    commands.add_parser("disable").add_argument("vendor", choices=CONNECTED)
     args = parser.parse_args()
     if sys.platform != "linux" or os.getuid() == 0:
         raise ValueError("Run as a regular Linux user with a user systemd session")
@@ -190,7 +193,10 @@ def main():
     address = vpn_ip((CONFIG / "address").read_text().strip())
     if args.action == "status":
         service("is-active", UNIT.name)
-        print("Configured providers:", ", ".join(v for v in VENDORS if (PROVIDERS/v).is_file()) or "none")
+        print("Configured providers:", ", ".join(v for v in CONNECTED if (PROVIDERS/v).is_file()) or "none")
+        if (PROVIDERS/"custom").is_file():
+            lines = (PROVIDERS/"custom").read_text().splitlines()
+            print("Custom server address:", lines[2] if len(lines) > 2 else "unknown")
     elif args.action in ("provider", "disable"):
         private(PROVIDERS)
         if args.action == "provider":

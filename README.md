@@ -4,7 +4,19 @@ Pulse is a local-first Android app for daily planning, habits, workouts, nutriti
 
 **[Download Pulse 0.1.7 for Android ARM64](https://github.com/Tom-Law-Sec/pulse/releases/download/v0.1.7/Pulse-0.1.7-arm64.apk)** · [Checksum and release notes](https://github.com/Tom-Law-Sec/pulse/releases/tag/v0.1.7)
 
-**Pre-release: [Pulse 0.1.11](https://github.com/Tom-Law-Sec/pulse/releases/tag/v0.1.11)** adds Android home screen widgets. It updates Pulse 0.1.9, 0.1.10 and Pulse Preview 0.1.8. It does not update 0.1.7, which is a separate app with its own data: both can be installed, and both are called Pulse. New versions continue from 0.1.11.
+**Pre-release: [Pulse 0.1.13](https://github.com/Tom-Law-Sec/pulse/releases/tag/v0.1.13)** fixes first sync and finances, and adds your own AI provider, news headlines and a habit heatmap widget. It updates Pulse 0.1.9 to 0.1.11 and Pulse Preview 0.1.8. It does not update 0.1.7, which is a separate app with its own data: both can be installed, and both are called Pulse. New versions continue from 0.1.13.
+
+## Screenshots
+
+The app with its built-in demo data.
+
+| Today | Habits | Workouts |
+|---|---|---|
+| <img src="docs/screenshots/today.png" width="240" alt="Pulse Today screen"> | <img src="docs/screenshots/habits.png" width="240" alt="Pulse Habits screen"> | <img src="docs/screenshots/workouts.png" width="240" alt="Pulse Workouts screen"> |
+
+| Finance | Calendar | Notes |
+|---|---|---|
+| <img src="docs/screenshots/finance.png" width="240" alt="Pulse Finance screen"> | <img src="docs/screenshots/calendar.png" width="240" alt="Pulse Calendar screen"> | <img src="docs/screenshots/notes.png" width="240" alt="Pulse Notes screen"> |
 
 ## Widgets
 
@@ -15,7 +27,7 @@ Home screen widgets, new in 0.1.11: [how to add and customise them](docs/WIDGETS
 Start with the [Linux setup guide](docs/SELF_HOSTING.md) for prerequisites. Use a regular account with systemd, Python 3, current stable Rust and build tools. Connect both devices to a private VPN using addresses in 100.64.0.0/10. Keep TCP 8870 off the public internet.
 
 ```sh
-git clone --branch v0.1.11 --depth 1 https://github.com/Tom-Law-Sec/pulse.git
+git clone --branch v0.1.13 --depth 1 https://github.com/Tom-Law-Sec/pulse.git
 cd pulse
 python3 scripts/pulse-server check
 python3 scripts/pulse-server install

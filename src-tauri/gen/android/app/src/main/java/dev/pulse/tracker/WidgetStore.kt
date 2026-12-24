@@ -6,7 +6,7 @@ import android.content.Context
 import org.json.JSONArray
 import org.json.JSONObject
 
-/** The eight widget families. */
+/** The nine widget families. */
 enum class WidgetFamily(val title: String, val provider: Class<out PulseWidget>) {
   TODAY("Today", WidgetToday::class.java),
   HABITS("Habits", WidgetHabits::class.java),
@@ -14,6 +14,7 @@ enum class WidgetFamily(val title: String, val provider: Class<out PulseWidget>)
   NUTRITION("Nutrition", WidgetNutrition::class.java),
   FINANCE("Finance", WidgetFinance::class.java),
   AGENDA("Calendar and tasks", WidgetAgenda::class.java),
+  HEATMAP("Habit heatmap", WidgetHeatmap::class.java),
   CAPTURE("Quick capture", WidgetCapture::class.java),
   WREN("Wren", WidgetWren::class.java);
 
@@ -36,6 +37,7 @@ data class WidgetConfig(
   val compact: Boolean = false,
   val privacy: Boolean = true,
   val rings: Boolean = true,
+  val workouts: Boolean = false,
   val days: Int = 7,
   val sections: List<String> = SECTIONS,
   val habits: List<String> = emptyList(),
@@ -44,7 +46,7 @@ data class WidgetConfig(
 ) {
   fun json(): String = JSONObject()
     .put("theme", theme).put("opacity", opacity).put("accent", accent).put("compact", compact)
-    .put("privacy", privacy).put("rings", rings).put("days", days)
+    .put("privacy", privacy).put("rings", rings).put("days", days).put("workouts", workouts)
     .put("sections", JSONArray(sections)).put("habits", JSONArray(habits))
     .put("metrics", JSONArray(metrics)).put("shortcuts", JSONArray(shortcuts))
     .toString()
@@ -66,7 +68,7 @@ data class WidgetConfig(
         o.optString("theme", d.theme), o.optInt("opacity", d.opacity).coerceIn(0, 100),
         o.optString("accent", d.accent), o.optBoolean("compact", d.compact),
         o.optBoolean("privacy", d.privacy),
-        o.optBoolean("rings", d.rings), o.optInt("days", d.days).coerceIn(1, 14),
+        o.optBoolean("rings", d.rings), o.optBoolean("workouts", d.workouts), o.optInt("days", d.days).coerceIn(1, 14),
         list("sections", d.sections), list("habits", d.habits),
         list("metrics", d.metrics), list("shortcuts", d.shortcuts),
       )

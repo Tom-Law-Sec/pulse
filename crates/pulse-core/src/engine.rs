@@ -379,11 +379,17 @@ pub fn overall_cell(habits: &[History], d: NaiveDate) -> HeatCell {
 /// Overall completion over due habit-days in the window, excluding today
 /// unless done (today is still in progress).
 pub fn overall_rate(habits: &[History], today: NaiveDate, days: u64) -> Option<f64> {
+    rate_of(
+        (0..days).map(|i| overall_cell(habits, today - Days::new(i))),
+        today,
+    )
+}
+
+/// `overall_rate` over cells already counted.
+pub fn rate_of(cells: impl Iterator<Item = HeatCell>, today: NaiveDate) -> Option<f64> {
     let (mut due, mut done) = (0u32, 0u32);
-    for i in 0..days {
-        let d = today - Days::new(i);
-        let c = overall_cell(habits, d);
-        if d == today {
+    for c in cells {
+        if c.date == today {
             due += c.done;
         } else {
             due += c.due;

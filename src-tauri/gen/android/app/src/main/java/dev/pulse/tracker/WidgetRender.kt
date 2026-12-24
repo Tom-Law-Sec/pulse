@@ -314,6 +314,7 @@ class WidgetRender(
       WidgetFamily.NUTRITION -> nutrition(data)
       WidgetFamily.FINANCE -> finance(data)
       WidgetFamily.AGENDA -> agenda(data)
+      WidgetFamily.HEATMAP -> heatmap()
       WidgetFamily.CAPTURE -> capture()
       WidgetFamily.WREN -> wren(data)
     }
@@ -473,6 +474,93 @@ class WidgetRender(
       list.take(n.coerceAtLeast(1)).forEach { habitRow(it, true) }
       if (list.size > n && fits(20f)) note("+${list.size - n.coerceAtLeast(1)} more")
     }
+    return "habits"
+  }
+
+  /** The five steps of the app's heatmap (`--heat-0..4`), Ember or Green. */
+  private fun heatTones(): List<Tone> {
+    if (cfg.theme == "you" && Build.VERSION.SDK_INT >= 31) {
+      fun a(t: Tone, alpha: Int) = Tone((t.day and 0xFFFFFF) or (alpha shl 24), (t.night and 0xFFFFFF) or (alpha shl 24))
+      return listOf(pal.raised, a(pal.accent, 80), a(pal.accent, 135), a(pal.accent, 190), pal.accent)
+    }
+    val green = cfg.accent == "green"
+    val light = if (green) listOf("#ECECEE", "#ACEEBB", "#4AC26B", "#2DA44E", "#116329")
+    else listOf("#ECECEE", "#F3D9BF", "#EAB07A", "#D57F35", "#A8571A")
+    val dark = if (green) listOf("#232325", "#0E4429", "#006D32", "#26A641", "#39D353")
+    else listOf("#232325", "#4A3322", "#7A4F2C", "#B67138", "#E8954A")
+    return (0..4).map { i ->
+      val l = Color.parseColor(light[i])
+      val d = Color.parseColor(dark[i])
+      when (cfg.theme) {
+        "light" -> Tone(l, l)
+        "dark" -> Tone(d, d)
+        else -> Tone(l, d)
+      }
+    }
+  }
+
+  /**
+   * Contribution grid: a column per week, Monday at the top, newest week on the right.
+   * One white bitmap per level (and a faint one for days with nothing due), tinted by the
+   * launcher so it follows day and night.
+   */
+  private fun grid(levels: List<Int>, weeks: Int, cell: Int, label: String) {
+    val used = minOf(weeks, (levels.size + 6) / 7)
+    val first = levels.size - ((levels.size - 1) % 7 + 1) - (used - 1) * 7
+    val step = cell.toFloat()
+    val layers = List(6) { Bitmap.createBitmap(used * cell, 7 * cell, Bitmap.Config.ARGB_8888) }
+    val canvases = layers.map(::Canvas)
+    for (i in first until levels.size) {
+      val k = i - first
+      val x = (k / 7) * step
+      val y = (k % 7) * step
+      val level = levels[i]
+      val box = RectF(x + step * 0.08f, y + step * 0.08f, x + step * 0.92f, y + step * 0.92f)
+      canvases[level + 1].drawRoundRect(box, step * 0.2f, step * 0.2f, paint(if (level < 0) 110 else 255))
+    }
+    val v = rv(R.layout.w_heat)
+    val tones = heatTones()
+    listOf(R.id.w_none, R.id.w_l0, R.id.w_l1, R.id.w_l2, R.id.w_l3, R.id.w_l4).forEachIndexed { i, view ->
+      v.bitmap(view, layers[i], if (i == 0) tones[0] else tones[i - 1])
+    }
+    v.setContentDescription(R.id.w_l4, label)
+    root.addView(R.id.w_body, v)
+  }
+
+  private fun heatmap(): String {
+    header(if (narrow) "Heatmap" else "Habit heatmap")
+    val spec = JSONObject().put("habits", JSONArray(cfg.habits)).put("workouts", cfg.workouts)
+    val r = JSONObject(WrenBridge.widgetHeat(WrenNotify.dataDir(ctx), today, spec.toString()))
+    if (!r.optBoolean("ok")) {
+      note("Couldn't read your data.")
+      return "habits"
+    }
+    val h = r.getJSONObject("data")
+    val a = h.getJSONArray("levels")
+    val levels = List(a.length()) { a.getInt(it) }
+    if (h.getInt("habits") == 0 && levels.all { it < 0 }) {
+      note("No habits yet. Add one in Pulse.")
+      return "habits"
+    }
+    fun pct(k: String) = if (h.isNull(k)) "–" else "${h.getInt(k)}%"
+    val summary = if (narrow) "7d ${pct("week")} · 30d ${pct("month")}"
+    else "Last 7 days ${pct("week")} · Last 30 days ${pct("month")}"
+    note(summary, pal.text)
+    // A tall widget stacks two halves of the year so the squares stay readable.
+    val bands = if (tall && !narrow) 2 else 1
+    val w = (width - 24).coerceAtLeast(40)
+    val each = (left / bands - 8f).coerceAtLeast(35f)
+    val cellDp = (each / 7f).coerceAtMost(20f)
+    val weeks = (w / cellDp).toInt().coerceIn(1, 53 / bands)
+    val cell = (cellDp * density).roundToInt().coerceIn(8, 24) // six layers per band: keep under the launcher's bitmap budget
+    val label = "Habit heatmap, $weeks weeks per row. $summary"
+    if (bands == 2 && levels.size > weeks * 7) {
+      // The newer band is the last `weeks` columns; the older one ends the week before it.
+      val cut = levels.size - ((levels.size - 1) % 7 + 1) - (weeks - 1) * 7
+      grid(levels.subList(0, cut), weeks, cell, label)
+    }
+    grid(levels, weeks, cell, label)
+    left = 0f
     return "habits"
   }
 

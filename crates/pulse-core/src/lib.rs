@@ -14,6 +14,7 @@ pub mod gadgetbridge;
 pub mod ical;
 pub mod insights;
 pub mod media;
+pub mod news;
 pub mod program_parse;
 mod programs;
 pub mod schedule;

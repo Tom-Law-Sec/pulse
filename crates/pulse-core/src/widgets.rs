@@ -2,14 +2,16 @@
 //! write comes from here, through the same `Db` methods the app uses.
 
 use chrono::{Datelike, Duration, NaiveDate, Utc};
-use pulse_types::{HabitKind, Insight, SessionStatus, format_minor};
+use pulse_types::{HabitKind, HeatCell, Insight, SessionStatus, format_minor};
 use rusqlite::{OptionalExtension, params};
 use serde_json::{Value, json};
 
-use crate::{Db, Error, Source, StartFrom};
+use crate::{Db, Error, Source, StartFrom, engine};
 
 /// Longest agenda a widget can ask for.
 pub const MAX_AGENDA_DAYS: u32 = 14;
+/// Weeks of history a heatmap widget can draw.
+const HEAT_WEEKS: i64 = 53;
 
 impl Db {
     /// Completed manual workouts and planned (not skipped) sessions in `today`'s week, with
@@ -179,6 +181,61 @@ impl Db {
         }))
     }
 
+    /// The heatmap widget: one level per day from a Monday to `today` (-1 = nothing due), and
+    /// consistency over the last 7 and 30 days. `ids` picks habits (none, or only deleted
+    /// ones, means all). A finished workout counts as one thing done that day, so a day
+    /// without one is never held against the streak of green.
+    pub fn widget_heat(
+        &self,
+        today: NaiveDate,
+        ids: &[String],
+        workouts: bool,
+    ) -> Result<Value, Error> {
+        let mut all = self.list_habits(false)?;
+        if all.iter().any(|h| ids.contains(&h.id)) {
+            all.retain(|h| ids.contains(&h.id));
+        }
+        let hists = all
+            .iter()
+            .map(|h| self.history(h).map(|(hist, _)| hist))
+            .collect::<Result<Vec<_>, _>>()?;
+        let monday = today - Duration::days(i64::from(today.weekday().num_days_from_monday()));
+        let start = monday - Duration::weeks(HEAT_WEEKS - 1);
+        let finished: Vec<NaiveDate> = if workouts {
+            self.workout_history(1000)?
+                .into_iter()
+                .filter(|w| w.source == "manual" && w.ended_at.is_some())
+                .map(|w| w.local_date)
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let cells: Vec<HeatCell> = start
+            .iter_days()
+            .take_while(|d| *d <= today)
+            .map(|d| {
+                let mut c = engine::overall_cell(&hists, d);
+                let extra = finished.iter().filter(|w| **w == d).count() as u32;
+                if extra > 0 {
+                    c.due += extra;
+                    c.done += extra;
+                    c.level = Some(engine::quantise(f64::from(c.done) / f64::from(c.due)));
+                }
+                c
+            })
+            .collect();
+        let rate = |days: usize| {
+            engine::rate_of(cells.iter().rev().take(days).cloned(), today)
+                .map(|r| (r * 100.0).round() as u32)
+        };
+        Ok(json!({
+            "habits": hists.len(),
+            "levels": cells.iter().map(|c| c.level.map_or(-1, i16::from)).collect::<Vec<_>>(),
+            "week": rate(7),
+            "month": rate(30),
+        }))
+    }
+
     /// `None` until a currency is chosen. Amounts arrive formatted.
     fn widget_finance(&self, today: NaiveDate) -> Result<Value, Error> {
         let Some(cur) = self.currency()?.filter(|c| !c.is_empty()) else {
@@ -322,6 +379,29 @@ mod tests {
         assert_eq!(v["habits"][0]["week"].as_array().unwrap().len(), 7);
         assert_eq!(v["finance"]["trend"].as_array().unwrap().len(), 14);
         assert!(v["finance"]["net_worth"].as_str().unwrap().ends_with("GBP"));
+    }
+
+    #[test]
+    fn heatmap_follows_the_chosen_habits_and_workouts() {
+        let mut db = Db::open_in_memory().unwrap();
+        let none = db.widget_heat(today(), &[], true).unwrap();
+        assert_eq!(none["habits"], 0);
+        assert_eq!(none["week"], Value::Null);
+        let read = habit(&mut db, "Read", HabitKind::Check);
+        habit(&mut db, "Stretch", HabitKind::Check);
+        db.set_log(&read, today(), Some(1.0), &[], today(), Source::Ui)
+            .unwrap();
+        let both = db.widget_heat(today(), &[], false).unwrap();
+        let levels = both["levels"].as_array().unwrap();
+        // 52 whole weeks and Monday to Wednesday of this one.
+        assert_eq!(levels.len(), 52 * 7 + 3);
+        assert_eq!(levels.last().unwrap(), &json!(engine::quantise(0.5)));
+        let one = db.widget_heat(today(), &[read], false).unwrap();
+        assert_eq!(one["levels"].as_array().unwrap().last().unwrap(), 4);
+        assert_eq!(one["week"], 100);
+        // A deleted choice falls back to all habits.
+        let gone = db.widget_heat(today(), &["gone".into()], false).unwrap();
+        assert_eq!(gone["habits"], 2);
     }
 
     #[test]

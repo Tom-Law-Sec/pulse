@@ -620,10 +620,26 @@ fn every_user_action_has_a_wren_tool() {
         ("hub_pair", "pairing: secrets"),
         ("hub_unpair", "pairing: secrets"),
         ("hub_battery", "phone battery settings"),
+        ("hub_providers", "owner only: where chats are sent"),
+        (
+            "hub_provider_set",
+            "owner only: secrets, and where chats are sent",
+        ),
+        ("hub_finance_server", "owner only: where finances come from"),
+        (
+            "hub_finance_server_set",
+            "owner only: secrets, and where finances come from",
+        ),
         ("hub_sync_now", "transport"),
         ("hub_tick", "transport"),
         ("barcode_scan", "camera"),
         ("demo_load", "fills an empty phone only"),
+        ("news_topics", "owner's reading choice, on the phone only"),
+        (
+            "news_set_topics",
+            "owner's reading choice, on the phone only",
+        ),
+        ("news_feed", "headlines the phone reads itself"),
         ("backup_export", "file picker"),
         ("backup_pick", "file picker"),
         ("backup_restore", "replaces the phone's database"),
@@ -996,7 +1012,7 @@ fn wren_can_sort_synthetic_payments_and_undo() {
     for dir in ["out", "out", "in"] {
         call(&h,"finance.add_transaction",&json!({"local_date":"2026-12-01","amount_minor":220,"currency":"GBP","direction":dir,"payee":"QA Transit"})).unwrap();
     }
-    let groups = call(&h, "finance.uncategorised", &json!({})).unwrap();
+    let groups = call(&h, "finance.uncategorised", &json!({"with_ids": true})).unwrap();
     let outgoing = data(&groups)
         .as_array()
         .unwrap()
@@ -1017,6 +1033,29 @@ fn wren_can_sort_synthetic_payments_and_undo() {
     call(&h, "actions.undo", &json!({"id":result["action_id"]})).unwrap();
     let restored = call(&h, "finance.uncategorised", &json!({})).unwrap();
     assert_eq!(data(&restored).as_array().unwrap().len(), 2);
+    assert!(
+        data(&restored)[0].get("ids").is_none(),
+        "ids only on request"
+    );
+
+    // By payee and name, with no ids to copy.
+    let name = category["name"].as_str().unwrap().to_uppercase();
+    let bad = json!({"items": [{"payee": "QA Transit", "category": "Nonsense"}]});
+    let why = call(&h, "finance.categorise", &bad).unwrap_err();
+    assert!(why.contains(category["name"].as_str().unwrap()), "{why}");
+    let items = json!({"items": [
+        {"payee": "qa  transit", "category": name},
+        {"payee": "Nobody", "category": name},
+    ]});
+    let r = call(&h, "finance.categorise", &items).unwrap();
+    assert_eq!(
+        (&r["result"], &r["unmatched_payees"][0]),
+        (&json!(2), &json!("Nobody")),
+        "{r}"
+    );
+    call(&h, "actions.undo", &json!({"id": r["action_id"]})).unwrap();
+    let back = call(&h, "finance.uncategorised", &json!({})).unwrap();
+    assert_eq!(data(&back).as_array().unwrap().len(), 2);
 }
 
 #[test]

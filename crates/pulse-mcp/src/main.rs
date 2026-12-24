@@ -4,6 +4,22 @@
 use serde_json::Value;
 use std::io::{BufRead, Write};
 
+/// Waits up to `wait` for the hub's socket. Nothing has been sent yet, so trying again is safe.
+#[cfg(unix)]
+fn connect(
+    path: &str,
+    wait: std::time::Duration,
+) -> Result<std::os::unix::net::UnixStream, String> {
+    let end = std::time::Instant::now() + wait;
+    loop {
+        match std::os::unix::net::UnixStream::connect(path) {
+            Ok(s) => return Ok(s),
+            Err(e) if std::time::Instant::now() >= end => return Err(e.to_string()),
+            Err(_) => std::thread::sleep(std::time::Duration::from_millis(500)),
+        }
+    }
+}
+
 #[cfg(unix)]
 fn backend(path: String) -> impl FnMut(Value) -> Result<Value, String> {
     use std::io::BufReader;
@@ -14,7 +30,8 @@ fn backend(path: String) -> impl FnMut(Value) -> Result<Value, String> {
         // plan twice. A closed connection fails the write.
         for _ in 0..2 {
             if conn.is_none() {
-                let s = UnixStream::connect(&path).map_err(|e| e.to_string())?;
+                // The hub may still be starting, and Hermes gives up on us for good if we fail now.
+                let s = connect(&path, std::time::Duration::from_secs(20))?;
                 // Longer than the hub's 90 s wait for an automatic plan (`ops::INLINE_WAIT`).
                 s.set_read_timeout(Some(std::time::Duration::from_secs(120)))
                     .ok();
@@ -111,5 +128,24 @@ mod tests {
         assert!(third.is_ok());
         assert_eq!(hub.join().unwrap(), ["1", "2", "3"]);
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn a_hub_that_starts_late_is_waited_for() {
+        let path = std::env::temp_dir().join(format!("pulse-mcp-late-{}.sock", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let at = path.clone();
+        let hub = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(700));
+            std::os::unix::net::UnixListener::bind(&at)
+                .unwrap()
+                .accept()
+                .unwrap();
+        });
+        let p = path.to_str().unwrap();
+        assert!(connect(p, std::time::Duration::from_secs(10)).is_ok());
+        hub.join().unwrap();
+        let _ = std::fs::remove_file(&path);
+        assert!(connect(p, std::time::Duration::ZERO).is_err());
     }
 }

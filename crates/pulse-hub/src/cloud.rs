@@ -1,18 +1,24 @@
 //! Opt-in, text-only provider connections. No tools, files, hub notes or fallback.
-use pulse_types::{ChatEntry, ChatModel};
+use pulse_types::{ChatEntry, ChatModel, CloudProvider};
 use serde_json::{Value, json};
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::RwLock;
 
 pub(crate) struct Cloud {
-    providers: Vec<Provider>,
+    dir: PathBuf,
+    providers: RwLock<Vec<Provider>>,
     client: reqwest::Client,
 }
+#[derive(Clone)]
 struct Provider {
     vendor: &'static str,
     model: String,
+    /// "-" for a custom server that takes no key.
     key: String,
-    url: &'static str,
+    url: String,
 }
+/// Any OpenAI-compatible server the owner names: a local model, OpenRouter and the like.
+const CUSTOM: &str = "custom";
 const PROVIDERS: [(&str, &str); 3] = [
     ("openai", "https://api.openai.com/v1/chat/completions"),
     ("claude", "https://api.anthropic.com/v1/messages"),
@@ -23,11 +29,19 @@ const PROVIDERS: [(&str, &str); 3] = [
 ];
 
 impl Provider {
+    /// History and saved choices follow this id, so a custom server's address is part of it:
+    /// a chat must not carry over to a different server with the same model name.
     fn id(&self) -> String {
-        format!("cloud:{}:{}", self.vendor, self.model)
+        let mut id = format!("cloud:{}:{}", self.vendor, self.model);
+        if self.vendor == CUSTOM {
+            let hash = <sha2::Sha256 as sha2::Digest>::digest(self.url.as_bytes());
+            id.push('@');
+            id.extend(hash[..16].iter().map(|b| format!("{b:02x}")));
+        }
+        id
     }
     fn request(&self, client: &reqwest::Client, messages: Value) -> reqwest::RequestBuilder {
-        let r = client.post(self.url);
+        let r = client.post(&self.url);
         let mut body = json!({"model":self.model,"messages":messages});
         if self.vendor == "claude" {
             body["max_tokens"] = json!(2048);
@@ -41,7 +55,10 @@ impl Provider {
             } else {
                 body["max_tokens"] = json!(2048);
             }
-            r.bearer_auth(&self.key).json(&body)
+            match self.key.as_str() {
+                "-" => r.json(&body),
+                key => r.bearer_auth(key).json(&body),
+            }
         }
     }
     fn answer(&self, v: &Value) -> Option<String> {
@@ -89,10 +106,58 @@ fn messages(id: &str, history: &[ChatEntry], text: &str) -> Value {
     out.push(json!({"role":"user","content":text}));
     Value::Array(out)
 }
+/// Fixed vendors keep their own address. A custom one must be https, or http on this machine.
+fn provider(vendor: &str, model: &str, key: &str, url: &str) -> Result<Provider, String> {
+    let (vendor, url) = match PROVIDERS.iter().find(|p| p.0 == vendor) {
+        Some((v, u)) if url.is_empty() => (*v, (*u).to_string()),
+        None if vendor == CUSTOM => (CUSTOM, custom_url(url)?),
+        _ => return Err("Unknown provider".into()),
+    };
+    let extra: &[u8] = if vendor == CUSTOM { b"._-/:" } else { b"._-" };
+    if model.is_empty()
+        || model.len() > 100
+        || !model
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || extra.contains(&b))
+        || key.is_empty()
+        || key.len() > 2000
+        || !key.bytes().all(|b| b.is_ascii_graphic())
+    {
+        return Err(format!("Invalid {vendor} model name or API key"));
+    }
+    Ok(Provider {
+        vendor,
+        model: model.into(),
+        key: key.into(),
+        url,
+    })
+}
+
+fn custom_url(given: &str) -> Result<String, String> {
+    let bad = || "Give an https:// address, or http:// for a server on the hub itself.".to_string();
+    let u = reqwest::Url::parse(given.trim()).map_err(|_| bad())?;
+    let local = matches!(u.host_str(), Some("127.0.0.1" | "localhost" | "[::1]"));
+    if !(u.scheme() == "https" || (u.scheme() == "http" && local))
+        || !u.username().is_empty()
+        || u.password().is_some()
+        || u.query().is_some()
+        || u.fragment().is_some()
+    {
+        return Err(bad());
+    }
+    let base = u.as_str().trim_end_matches('/');
+    let full = match base.ends_with("/chat/completions") {
+        true => base.to_string(),
+        false => format!("{base}/chat/completions"),
+    };
+    // Checked on what is stored, so whatever saves also loads.
+    (full.len() <= 300).then_some(full).ok_or_else(bad)
+}
+
 impl Cloud {
     pub fn read(dir: &Path) -> Result<Self, String> {
         let mut providers = Vec::new();
-        for (vendor, url) in PROVIDERS {
+        for vendor in PROVIDERS.iter().map(|p| p.0).chain([CUSTOM]) {
             let path = dir.join(vendor);
             if !path
                 .try_exists()
@@ -111,38 +176,30 @@ impl Cloud {
             let mut lines = raw.lines();
             let model = lines.next().unwrap_or_default();
             let key = lines.next().unwrap_or_default();
-            if model.is_empty()
-                || model.len() > 100
-                || !model
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
-                || key.is_empty()
-                || !key.bytes().all(|b| b.is_ascii_graphic())
-                || lines.next().is_some()
-            {
-                return Err(format!("Invalid {vendor} model or API key file"));
+            let url = lines.next().unwrap_or_default();
+            // One bad file must not keep the hub, and so sync, from starting.
+            match provider(vendor, model, key, url) {
+                Ok(p) if lines.next().is_none() => providers.push(p),
+                _ => eprintln!("Ignoring the invalid {vendor} provider file"),
             }
-            providers.push(Provider {
-                vendor,
-                url,
-                model: model.into(),
-                key: key.into(),
-            });
-        }
-        if providers.is_empty() {
-            return Err("No providers configured".into());
         }
         let client = reqwest::Client::builder()
             .no_proxy()
-            .https_only(true)
             .redirect(reqwest::redirect::Policy::none())
             .timeout(std::time::Duration::from_secs(90))
             .build()
             .map_err(|_| "Provider client unavailable")?;
-        Ok(Self { providers, client })
+        Ok(Self {
+            dir: dir.into(),
+            providers: RwLock::new(providers),
+            client,
+        })
+    }
+    fn list(&self) -> Vec<Provider> {
+        self.providers.read().map(|p| p.clone()).unwrap_or_default()
     }
     pub fn models(&self) -> Vec<ChatModel> {
-        self.providers
+        self.list()
             .iter()
             .map(|p| ChatModel {
                 id: p.id(),
@@ -153,6 +210,62 @@ impl Cloud {
             })
             .collect()
     }
+    /// What is connected. Keys never leave the hub.
+    pub fn connected(&self) -> Vec<CloudProvider> {
+        self.list()
+            .into_iter()
+            .map(|p| CloudProvider {
+                url: if p.vendor == CUSTOM {
+                    p.url
+                } else {
+                    String::new()
+                },
+                vendor: p.vendor.into(),
+                model: p.model,
+                key: String::new(),
+            })
+            .collect()
+    }
+    /// Connects, replaces or (with no model) removes one provider.
+    pub fn set(&self, new: &CloudProvider) -> Result<(), String> {
+        let vendor = PROVIDERS
+            .iter()
+            .map(|p| p.0)
+            .chain([CUSTOM])
+            .find(|v| *v == new.vendor)
+            .ok_or("Unknown provider")?;
+        let path = self.dir.join(vendor);
+        let mut providers = self.providers.write().map_err(|_| "Providers locked")?;
+        let failed = |_| "Couldn't save the provider on the hub.".to_string();
+        if new.model.is_empty() {
+            if path.try_exists().map_err(failed)? {
+                std::fs::remove_file(&path).map_err(failed)?;
+            }
+            providers.retain(|p| p.vendor != vendor);
+            return Ok(());
+        }
+        let key = match new.key.trim() {
+            "" if vendor == CUSTOM => "-",
+            k => k,
+        };
+        let p = provider(vendor, new.model.trim(), key, new.url.trim())?;
+        let mut text = format!("{}\n{}\n", p.model, p.key);
+        if vendor == CUSTOM {
+            text += &format!("{}\n", p.url);
+        }
+        let temp = self.dir.join(format!(".{vendor}.new"));
+        let _ = std::fs::remove_file(&temp);
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+        std::io::Write::write_all(&mut options.open(&temp).map_err(failed)?, text.as_bytes())
+            .map_err(failed)?;
+        std::fs::rename(&temp, &path).map_err(failed)?;
+        providers.retain(|x| x.vendor != vendor);
+        providers.push(p);
+        Ok(())
+    }
     pub async fn reply(
         &self,
         id: &str,
@@ -160,8 +273,8 @@ impl Cloud {
         text: &str,
     ) -> Result<String, String> {
         let p = self
-            .providers
-            .iter()
+            .list()
+            .into_iter()
             .find(|p| p.id() == id)
             .ok_or("Provider not configured")?;
         let mut response = p
@@ -264,11 +377,12 @@ mod tests {
                 vendor,
                 model: "sample".into(),
                 key: "synthetic".into(),
-                url: Box::leak(url.into_boxed_str()),
+                url,
             };
             let id = p.id();
             let c = Cloud {
-                providers: vec![p],
+                dir: PathBuf::new(),
+                providers: RwLock::new(vec![p]),
                 client: reqwest::Client::builder().no_proxy().build().unwrap(),
             };
             assert_eq!(c.reply(&id, &[], "hello").await.unwrap(), "ok");
@@ -320,7 +434,7 @@ mod tests {
     fn only_known_providers_and_private_settings() {
         let dir = std::env::temp_dir().join(uuid::Uuid::now_v7().to_string());
         std::fs::create_dir(&dir).unwrap();
-        assert!(Cloud::read(&dir).is_err());
+        assert!(Cloud::read(&dir).unwrap().models().is_empty());
         let file = dir.join("gemini");
         std::fs::write(&file, "sample\nsynthetic\n").unwrap();
         #[cfg(unix)]
@@ -334,8 +448,53 @@ mod tests {
         assert_eq!(models.len(), 1);
         assert!(!models[0].default);
         std::fs::write(&file, "https://outside.invalid\nsynthetic\n").unwrap();
-        assert!(Cloud::read(&dir).is_err());
+        assert!(Cloud::read(&dir).unwrap().models().is_empty());
         std::fs::remove_file(file).unwrap();
+
+        // Connected from the app: saved privately, listed without the key, gone on removal.
+        let cloud = Cloud::read(&dir).unwrap();
+        let mut new = CloudProvider {
+            vendor: "custom".into(),
+            model: "meta/llama:8b".into(),
+            key: String::new(),
+            url: "http://127.0.0.1:11434/v1".into(),
+        };
+        cloud.set(&new).unwrap();
+        let again = Cloud::read(&dir).unwrap().connected();
+        assert_eq!(again[0].url, "http://127.0.0.1:11434/v1/chat/completions");
+        assert!(again[0].key.is_empty());
+        for url in [
+            "http://10.0.0.5/v1",
+            "https://user:pw@host.invalid/v1",
+            "file:///etc",
+            "https://host.invalid/v1?k=1",
+        ] {
+            new.url = url.into();
+            assert!(cloud.set(&new).is_err(), "{url}");
+        }
+        let first = cloud.models()[0].id.clone();
+        new.url = "https://other.invalid/v1".into();
+        cloud.set(&new).unwrap();
+        assert_ne!(
+            cloud.models()[0].id,
+            first,
+            "another server is another model"
+        );
+        new.url = format!("https://host.invalid/{}", "a".repeat(270));
+        assert!(cloud.set(&new).is_err(), "too long once completed");
+        new.model = String::new();
+        cloud.set(&new).unwrap();
+        assert!(cloud.connected().is_empty() && !dir.join("custom").exists());
+        new.vendor = "../devices.db".into();
+        assert!(cloud.set(&new).is_err());
+        // A fixed vendor's address can't be redirected.
+        new = CloudProvider {
+            vendor: "openai".into(),
+            model: "sample".into(),
+            key: "synthetic".into(),
+            url: "https://outside.invalid".into(),
+        };
+        assert!(cloud.set(&new).is_err());
         std::fs::remove_dir(dir).unwrap();
     }
 }

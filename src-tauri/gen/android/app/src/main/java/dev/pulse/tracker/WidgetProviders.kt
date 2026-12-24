@@ -50,6 +50,7 @@ class WidgetFitness : PulseWidget()
 class WidgetNutrition : PulseWidget()
 class WidgetFinance : PulseWidget()
 class WidgetAgenda : PulseWidget()
+class WidgetHeatmap : PulseWidget()
 class WidgetCapture : PulseWidget()
 class WidgetWren : PulseWidget()
 

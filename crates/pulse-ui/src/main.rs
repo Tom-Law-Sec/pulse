@@ -9,6 +9,7 @@ mod hub_ui;
 mod ipc;
 mod muscles;
 mod nav;
+mod news_ui;
 mod notes_ui;
 mod settings_ui;
 mod styleguide;
