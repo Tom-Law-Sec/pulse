@@ -1,9 +1,9 @@
 <resources xmlns:tools="http://schemas.android.com/tools">
     <!-- Base application theme. -->
     <style name="Theme.pulse_app" parent="Theme.Material3.DayNight.NoActionBar">
-        <!-- Pulse is dark-first: light status/nav bar icons -->
-        <item name="android:windowLightStatusBar">false</item>
-        <item name="android:windowLightNavigationBar">false</item>
+        <!-- Light window: dark status/nav bar icons. values-night flips both. -->
+        <item name="android:windowLightStatusBar">true</item>
+        <item name="android:windowLightNavigationBar">true</item>
         <item name="android:windowBackground">@color/pulse_bg</item>
         <!-- Customize your theme here. -->
     </style>

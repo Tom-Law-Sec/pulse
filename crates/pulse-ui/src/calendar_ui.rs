@@ -200,6 +200,35 @@ fn by_day(
 
 const HOUR_PX: f64 = 48.0;
 
+/// The day as rows of (first hour, end hour, height): one per hour with something in it, and one
+/// for each run of empty hours, so free time takes a single row.
+fn hour_rows(busy: &[(i32, i32)], from_h: i32, to_h: i32) -> Vec<(i32, i32, f64)> {
+    let used = |h: i32| {
+        busy.iter()
+            .any(|(s, e)| *s < (h + 1) * 60 && (*e).max(s + 1) > h * 60)
+    };
+    let mut rows: Vec<(i32, i32, f64)> = Vec::new();
+    for h in from_h..to_h {
+        match rows.last_mut() {
+            Some(r) if !used(h) && !used(r.0) => r.1 = h + 1,
+            _ => rows.push((h, h + 1, HOUR_PX)),
+        }
+    }
+    rows
+}
+
+/// Pixels from the top of the grid to minute `m`.
+fn y_of(rows: &[(i32, i32, f64)], m: i32) -> f64 {
+    let mut y = 0.0;
+    for (start, end, height) in rows {
+        if m < end * 60 {
+            return y + f64::from((m - start * 60).max(0)) / f64::from((end - start) * 60) * height;
+        }
+        y += height;
+    }
+    y
+}
+
 fn minutes(hm: &str) -> Option<i32> {
     let (h, m) = hm.split_once(':')?;
     Some(h.parse::<i32>().ok()? * 60 + m.parse::<i32>().ok()?)
@@ -233,8 +262,8 @@ pub(crate) fn day_layout(events: &[EventItem], day: &str) -> Vec<Placed> {
             } else {
                 minutes(&e.end_hm)?
             };
-            // Short or zero-length events still get a block you can tap.
-            Some((e.clone(), s, end.max(s + 20).min(1440)))
+            // Every block is drawn at least an hour tall, so columns are shared out on that basis.
+            Some((e.clone(), s, end.max(s + 60).min(1440)))
         })
         .collect();
     v.sort_by_key(|x| (x.1, -x.2));
@@ -307,7 +336,6 @@ pub(crate) fn day_grid(
     let nav = use_nav();
     let key = day.to_string();
     let (lo, hi) = (from_h * 60, to_h * 60);
-    let px = move |m: i32| format!("{}px", f64::from(m.clamp(lo, hi) - lo) * HOUR_PX / 60.0);
     let all_day: Vec<EventItem> = list
         .iter()
         .filter(|e| e.all_day && e.first_day <= key && e.last_day >= key)
@@ -323,6 +351,15 @@ pub(crate) fn day_grid(
             (t.hour() * 60 + t.minute()) as i32
         })
         .filter(|m| (lo..=hi).contains(m));
+    let busy: Vec<(i32, i32)> = placed.iter().map(|p| (p.start, p.end)).collect();
+    let rows = hour_rows(&busy, from_h, to_h);
+    let total: f64 = rows.iter().map(|r| r.2).sum();
+    let scale = rows.clone();
+    let y = move |m: i32| y_of(&scale, m.clamp(lo, hi));
+    let px = {
+        let y = y.clone();
+        move |m: i32| format!("{}px", y(m))
+    };
     let open = move |id: String| nav.push(Screen::EventEdit(Some(id), None));
     view! {
         <div class="gday">
@@ -334,13 +371,15 @@ pub(crate) fn day_grid(
                     }).collect_view()}
                 </div>
             })}
-            <div class="gday-grid" style:height=format!("{}px", f64::from(to_h - from_h) * HOUR_PX)>
-                {(from_h..to_h).map(|h| view! {
-                    <button class="gday-hour" type="button" style:top=px(h * 60) style:height=format!("{HOUR_PX}px")
+            <div class="gday-grid" style:height=format!("{total}px")>
+                {rows.into_iter().map(|(h, end, height)| view! {
+                    <button class="gday-hour" type="button" style:top=px(h * 60) style:height=format!("{height}px")
                         aria-label=format!("Add event at {h:02}:00") on:click=move |_| {
                             CHOSEN_HOUR.set(Some(h));
                             nav.push(Screen::EventEdit(None,Some(day)));
-                        }><span class="mono">{format!("{h:02}:00")}</span></button>
+                        }><span class="mono">{format!("{h:02}:00")}</span>
+                        {(end - h > 1).then(|| view! { <span class="gday-free">{format!("Free until {end:02}:00")}</span> })}
+                    </button>
                 }).collect_view()}
                 {placed.into_iter().map(|p| {
                     let id = p.event.id.clone();
@@ -351,7 +390,7 @@ pub(crate) fn day_grid(
                     view! {
                         <button type="button" class="gday-ev" class:short=short
                             style:top=px(p.start)
-                            style:height=format!("calc({} - 2px)", px(p.end.min(hi) - p.start.max(lo) + lo))
+                            style:height=format!("{}px", (y(p.end) - y(p.start) - 2.0).max(HOUR_PX))
                             style:--col=p.col.to_string() style:--cols=p.cols.to_string()
                             style:--ev=ev_colour(&p.event.color)
                             aria-label=format!("{} {}", title(&p.event), sub.join(" "))
@@ -375,24 +414,6 @@ fn title(e: &EventItem) -> String {
     }
 }
 
-/// Hours to show for a compact day (Today card): 08–20 widened to fit the day's timed events.
-pub(crate) fn compact_hours(list: &[EventItem], day: NaiveDate) -> (i32, i32) {
-    let placed = day_layout(list, &day.to_string());
-    let first = placed
-        .iter()
-        .map(|p| p.start / 60)
-        .min()
-        .unwrap_or(8)
-        .min(8);
-    let last = placed
-        .iter()
-        .map(|p| (p.end + 59) / 60)
-        .max()
-        .unwrap_or(20)
-        .max(20);
-    (first.max(0), last.min(24))
-}
-
 fn day_heading(d: NaiveDate) -> String {
     let t = today();
     match (d - t).num_days() {
@@ -402,6 +423,8 @@ fn day_heading(d: NaiveDate) -> String {
     }
 }
 
+const PROMPT_KEY: &str = "pulse.calendar_prompt";
+
 #[component]
 pub fn CalendarScreen() -> impl IntoView {
     let ctx = use_ctx();
@@ -409,6 +432,14 @@ pub fn CalendarScreen() -> impl IntoView {
     let status = RwSignal::new(None::<SyncStatus>);
     status_resource(status);
     let month_view = RwSignal::new(false);
+    let hidden = RwSignal::new(
+        window()
+            .local_storage()
+            .ok()
+            .flatten()
+            .and_then(|s| s.get_item(PROMPT_KEY).ok().flatten())
+            .is_some(),
+    );
     // Day view (hour grid) is the default, like Google Calendar.
     let day_view = RwSignal::new(true);
     let initial = CAL_DAY.get().unwrap_or_else(today);
@@ -416,7 +447,6 @@ pub fn CalendarScreen() -> impl IntoView {
     let month = RwSignal::new(initial.with_day(1).expect("day 1"));
     let selected = day;
     Effect::new(move || CAL_DAY.set(Some(day.get())));
-    let grid_ref = NodeRef::<leptos::html::Div>::new();
     let from = Memo::new(move |_| {
         if day_view.get() {
             week_start(day.get())
@@ -461,23 +491,27 @@ pub fn CalendarScreen() -> impl IntoView {
                         action=("Enter password", Callback::new(move |_| nav.push(Screen::CaldavSettings)))/>
                 </Card>
             })}
-            {move || status.get().filter(|s| !s.configured && !s.needs_password).map(|_| view! {
-                <div class="list">
-                    <div class="row">
-                        <span class="row-text">
-                            <span class="row-title">"Connect your calendar"</span>
-                            <span class="row-sub">"Events you add here sync to Nextcloud once it's set up."</span>
-                        </span>
-                        <Button variant=Variant::Secondary small=true on_click=Callback::new(move |_| nav.push(Screen::CaldavSettings))>"Set up"</Button>
-                    </div>
-                </div>
-            })}
             <SyncBanner status=status/>
-            <div class="row-wrap">
-                <Chip label="Day".into() selected=Signal::derive(move || day_view.get()) on_click=Callback::new(move |_| day_view.set(true))/>
-                <Chip label="Agenda".into() selected=Signal::derive(move || !day_view.get() && !month_view.get()) on_click=Callback::new(move |_| { day_view.set(false); month_view.set(false) })/>
-                <Chip label="Month".into() selected=Signal::derive(move || !day_view.get() && month_view.get()) on_click=Callback::new(move |_| { month.set(day.get_untracked().with_day(1).unwrap()); day_view.set(false); month_view.set(true) })/>
-                <span class="grow"></span>
+            <div class="gday-head">
+                <Show when=move || day_view.get()>
+                    <IconButton icon=icondata::LuChevronLeft label="Previous day" on_click=Callback::new(move |_| day.update(|d| *d -= Duration::days(1)))/>
+                </Show>
+                <span class="gday-date">{move || if day_view.get() { day_heading(day.get()) } else { String::new() }}</span>
+                <Show when=move || day_view.get()>
+                    <IconButton icon=icondata::LuChevronRight label="Next day" on_click=Callback::new(move |_| day.update(|d| *d += Duration::days(1)))/>
+                </Show>
+                <Show when=move || { day_view.get() && day.get() != today() }>
+                    <Button variant=Variant::Ghost small=true on_click=Callback::new(move |_| day.set(today()))>"Today"</Button>
+                </Show>
+                <select class="sort-pick" aria-label="View" on:change=move |e| match event_target_value(&e).as_str() {
+                    "agenda" => { day_view.set(false); month_view.set(false) }
+                    "month" => { month.set(day.get_untracked().with_day(1).expect("day 1")); day_view.set(false); month_view.set(true) }
+                    _ => day_view.set(true),
+                }>
+                    <option value="day" selected=move || day_view.get_untracked()>"Day"</option>
+                    <option value="agenda">"Agenda"</option>
+                    <option value="month">"Month"</option>
+                </select>
                 <IconButton icon=icondata::LuRefreshCw label="Sync now" on_click=Callback::new(move |_| sync_tapped(ctx, status))/>
             </div>
             {move || {
@@ -488,20 +522,7 @@ pub fn CalendarScreen() -> impl IntoView {
                 };
                 if day_view.get() {
                     let d = day.get();
-                    // Open near the current time (or 07:00 on other days), as Google Calendar does.
-                    let start_h = if d == today() { Local::now().hour().saturating_sub(1) } else { 7 };
-                    request_animation_frame(move || {
-                        if let Some(el) = grid_ref.try_get_untracked().flatten() {
-                            el.set_scroll_top((f64::from(start_h) * HOUR_PX) as i32);
-                        }
-                    });
                     view! {
-                        <div class="gday-head">
-                            <IconButton icon=icondata::LuChevronLeft label="Previous day" on_click=Callback::new(move |_| day.update(|d| *d -= Duration::days(1)))/>
-                            <span class="gday-date">{day_heading(d)}</span>
-                            <IconButton icon=icondata::LuChevronRight label="Next day" on_click=Callback::new(move |_| day.update(|d| *d += Duration::days(1)))/>
-                            {(d != today()).then(|| view! { <Button variant=Variant::Ghost small=true on_click=Callback::new(move |_| day.set(today()))>"Today"</Button> })}
-                        </div>
                         <div class="week-rail">
                             {(0..7).map(|i|{
                                 let date=week_start(d)+Duration::days(i);
@@ -511,7 +532,7 @@ pub fn CalendarScreen() -> impl IntoView {
                                 </button>}
                             }).collect_view()}
                         </div>
-                        <div class="gday-scroll" node_ref=grid_ref>{day_grid(&list, d, 0, 24)}</div>
+                        <div class="gday-scroll">{day_grid(&list, d, 0, 24)}</div>
                     }.into_any()
                 } else if month_view.get() {
                     month_grid(list, month, selected, from.get_untracked(), to.get_untracked()).into_any()
@@ -519,6 +540,23 @@ pub fn CalendarScreen() -> impl IntoView {
                     agenda(list).into_any()
                 }
             }}
+            {move || status.get().filter(|s| !s.configured && !s.needs_password && !hidden.get()).map(|_| view! {
+                <div class="list">
+                    <div class="row">
+                        <span class="row-text">
+                            <span class="row-title">"Connect your calendar"</span>
+                            <span class="row-sub">"Events you add here sync to Nextcloud once it's set up."</span>
+                        </span>
+                        <Button variant=Variant::Secondary small=true on_click=Callback::new(move |_| nav.push(Screen::CaldavSettings))>"Set up"</Button>
+                        <IconButton icon=icondata::LuX label="Dismiss" on_click=Callback::new(move |_| {
+                            if let Some(s) = window().local_storage().ok().flatten() {
+                                let _ = s.set_item(PROMPT_KEY, "off");
+                            }
+                            hidden.set(true);
+                        })/>
+                    </div>
+                </div>
+            })}
             <p class="muted t-xs">"Repeating events are shown but read-only in Pulse: edit them in Nextcloud."</p>
         </div>
     }
@@ -990,50 +1028,19 @@ pub fn SyncLogScreen() -> impl IntoView {
 
 // ---------------------------------------------------------------- Today card
 
-/// Today's events for the dashboard.
-#[component]
-pub fn TodayEvents() -> impl IntoView {
-    let ctx = use_ctx();
-    let nav = use_nav();
-    let status = RwSignal::new(None::<SyncStatus>);
-    status_resource(status);
-    // Tracks refresh so a new day is picked up.
-    let t = Memo::new(move |_| {
-        ctx.refresh.track();
-        today()
-    });
-    let events = events_resource(t, t);
-    view! {
-        <section class="section">
-            <div class="section-head">
-                <h2 class="section-title">"Calendar"</h2>
-                <Button variant=Variant::Ghost on_click=Callback::new(move |_| nav.push(Screen::Calendar))>"Open"</Button>
-            </div>
-            {move || status.get().filter(|s| s.configured && s.last.as_ref().is_some_and(|r| r.status == "offline")).map(|s| view! {
-                <p class="badge-line"><span class="badge">"Offline"</span>
-                    {format!(" Last synced {}", s.last_ok_at.as_deref().map_or("never".to_string(), when_local))}</p>
-            })}
-            {move || match events.get() {
-                None => view! { <Loading rows=2/> }.into_any(),
-                Some(Err(e)) => view! { <p class="muted t-sm">{e}</p> }.into_any(),
-                Some(Ok(v)) if v.is_empty() => view! {
-                    <Card on_click=Callback::new(move |_| nav.push(Screen::Calendar))>
-                        <p class="muted t-sm">"No events today."</p>
-                    </Card>
-                }.into_any(),
-                Some(Ok(v)) => {
-                    let t = today();
-                    let (a, b) = compact_hours(&v, t);
-                    view! { <Card on_click=Callback::new(move |_| nav.push(Screen::Calendar))>{day_grid(&v, t, a, b)}</Card> }.into_any()
-                }
-            }}
-        </section>
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn empty_hours_fold_into_one_row() {
+        let rows = hour_rows(&[(570, 630)], 0, 24);
+        assert_eq!(
+            rows.iter().map(|r| (r.0, r.1)).collect::<Vec<_>>(),
+            [(0, 9), (9, 10), (10, 11), (11, 24)]
+        );
+        assert_eq!(y_of(&rows, 570), HOUR_PX * 1.5);
+    }
 
     fn ev(id: &str, day: &str, s: &str, e: &str) -> EventItem {
         EventItem {
@@ -1044,6 +1051,16 @@ mod tests {
             end_hm: e.into(),
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn short_events_back_to_back_sit_side_by_side() {
+        let d = "2026-12-15";
+        let p = day_layout(
+            &[ev("a", d, "09:00", "09:30"), ev("b", d, "09:30", "10:00")],
+            d,
+        );
+        assert_eq!((p[0].col, p[1].col, p[1].cols), (0, 1, 2));
     }
 
     #[test]
@@ -1066,8 +1083,8 @@ mod tests {
         );
         assert_eq!(
             (get("d").start, get("d").end, get("d").cols),
-            (720, 740, 1),
-            "zero-length gets 20 min, alone"
+            (720, 780, 1),
+            "zero-length gets an hour, alone"
         );
     }
 

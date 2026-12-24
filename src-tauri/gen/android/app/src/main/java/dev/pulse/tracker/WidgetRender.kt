@@ -81,7 +81,7 @@ class WidgetRender(
     ?: if (family == WidgetFamily.CAPTURE || family == WidgetFamily.WREN) 60 else 160
   private val narrow = width < 220
   private val tall = height >= 250
-  private val rowDp = (if (cfg.compact) 26f else 32f) * scale
+  private val rowDp = (if (cfg.compact) 36f else 40f) * scale
   private val root = RemoteViews(ctx.packageName, R.layout.w_root)
 
   /** Height still free under what has been added, in dp. */
@@ -204,7 +204,8 @@ class WidgetRender(
   private fun rings(list: List<Ring>, keep: Float = 0f) {
     val strip = rv(R.layout.w_rings)
     for (r in list) {
-      val c = rv(R.layout.w_ring)
+      // A tall widget keeps each label under its ring rather than at the bottom edge.
+      val c = rv(if (tall) R.layout.w_ring_tall else R.layout.w_ring)
       c.bitmap(R.id.w_track, ringBitmap(1.0), pal.raised)
       c.bitmap(R.id.w_fill, ringBitmap(r.fraction), pal.accent)
       c.text(R.id.w_text, r.value)
@@ -225,16 +226,34 @@ class WidgetRender(
     left = 0f
   }
 
+  /** Seven named days over seven squares. `levels` as in weekStrip. */
+  private fun days(names: List<String>, levels: JSONArray, label: String) {
+    val v = rv(R.layout.w_days)
+    listOf(R.id.w_d0, R.id.w_d1, R.id.w_d2, R.id.w_d3, R.id.w_d4, R.id.w_d5, R.id.w_d6)
+      .forEachIndexed { i, view -> v.text(view, names[i], pal.muted) }
+    v.bitmap(R.id.w_track, weekStrip(JSONArray(List(7) { -1 }), 6), pal.raised)
+    v.bitmap(R.id.w_fill, weekStrip(levels, 6), pal.accent)
+    v.setContentDescription(R.id.w_fill, label)
+    add(v, daysDp())
+  }
+
+  private fun daysDp() = 20f * scale + (width - 24) / 7f
+
   private fun space() = root.addView(R.id.w_body, rv(R.layout.w_space))
 
-  private fun buttons(list: List<Triple<Int, String, String>>) {
+  private fun buttons(list: List<Triple<Int, String, String>>, face: Boolean = false) {
     val strip = rv(R.layout.w_buttons)
+    if (face) {
+      val f = rv(R.layout.w_face)
+      f.setOnClickPendingIntent(R.id.w_item, go("chat"))
+      strip.addView(R.id.w_cells, f)
+    }
     for ((icon, label, route) in list) {
       val b = rv(R.layout.w_button)
       b.tint(R.id.w_back, "setColorFilter", pal.raised)
       b.icon(R.id.w_icon, icon, pal.accent, label)
       b.text(R.id.w_text, label)
-      if (height < 90) b.setViewVisibility(R.id.w_text, View.GONE)
+      if (height < 90 || (width - 24) / list.size < 56) b.setViewVisibility(R.id.w_text, View.GONE)
       b.setOnClickPendingIntent(R.id.w_item, go(route))
       strip.addView(R.id.w_cells, b)
     }
@@ -359,7 +378,7 @@ class WidgetRender(
     val trail = if (!toggle && !avoid && amount > 0 && !done) "${num(h.getDouble("value"))}/${num(amount)}" else streak
     row(
       when {
-        avoid -> R.drawable.w_ban
+        avoid && !done -> R.drawable.w_ban
         done -> R.drawable.w_done
         toggle -> R.drawable.w_circle
         else -> R.drawable.w_plus
@@ -380,15 +399,14 @@ class WidgetRender(
   private fun num(v: Double) = if (v == v.roundToInt().toDouble()) "${v.roundToInt()}" else "%.1f".format(v)
 
   private fun today(d: JSONObject): String {
-    val due = d.getJSONArray("habits").objects().filter { it.getBoolean("due") || it.getBoolean("done") }
+    val due = d.getJSONArray("habits").objects().filter { it.getBoolean("task") }
     val todos = d.getJSONArray("todos").objects()
     val total = due.size + todos.size
     val done = due.count { it.getBoolean("done") } + todos.count { it.getBoolean("done") }
-    header("Today", if (total > 0) "$done/$total" else "")
+    header("Today", if (total > 0) "$done of $total" else "")
     val events = d.getJSONArray("events").objects().filter { it.getString("day") == today }
     val sessions = d.getJSONArray("sessions").objects()
     val on = cfg.sections
-    if (total > 0 && ("tasks" in on || "habits" in on)) bar("Done today", "$done of $total", done.toDouble() / total)
     val openTodos = if ("tasks" in on) todos.filter { !it.getBoolean("done") } else emptyList()
     val openHabits = if ("habits" in on) due.filter { !it.getBoolean("done") } else emptyList()
     // Each section gets a fair share of the rows; the last ones take what is left.
@@ -398,19 +416,21 @@ class WidgetRender(
       if ("workout" in on) minOf(sessions.size, 1) else 0,
     )
     val room = ((left - if ("insights" in on && tall) 40f * scale else 0f) / rowDp).toInt()
+    // When not everything fits, keep a line free to say how many are left out.
+    val more = if (sizes.sum() * rowDp > left) 22f * scale else 0f
     var cap = 1
     while (cap < sizes.max() && sizes.sumOf { minOf(it, cap + 1) } <= room) cap++
     var shown = 0
     if ("events" in on) events.take(cap).forEach {
-      if (fits(rowDp)) {
+      if (fits(rowDp + more)) {
         row(R.drawable.w_calendar, it.getString("title"), it.getString("start").ifEmpty { "all day" }, onRow = go("calendar"))
         shown++
       }
     }
-    openTodos.take(cap).forEach { if (fits(rowDp)) { todoRow(it); shown++ } }
-    openHabits.take(cap).forEach { if (fits(rowDp)) { habitRow(it, tall); shown++ } }
+    openTodos.take(cap).forEach { if (fits(rowDp + more)) { todoRow(it); shown++ } }
+    openHabits.take(cap).forEach { if (fits(rowDp + more)) { habitRow(it, tall); shown++ } }
     if ("workout" in on) sessions.firstOrNull()?.let {
-      if (fits(rowDp)) {
+      if (fits(rowDp + more)) {
         sessionRow(it, d)
         shown++
       }
@@ -421,11 +441,23 @@ class WidgetRender(
       insight(d)?.let { if (fits(40f * scale)) note(it) }
     }
     if (hidden > 0 && fits(22f * scale)) note("+$hidden more")
+    if (tall && hidden <= 0) tomorrow(d)
     if (shown == 0 && hidden <= 0) note(if (total > 0 && done == total) "All done for today." else "Nothing planned today.")
     return "today"
   }
 
   private fun Int?.orZero() = this ?: 0
+
+  /** Spare height on a tall Today widget shows what is coming tomorrow. */
+  private fun tomorrow(d: JSONObject) {
+    val day = LocalDate.parse(today).plusDays(1).toString()
+    val events = if ("events" in cfg.sections) d.getJSONArray("events").objects().filter { it.getString("day") == day } else emptyList()
+    val todos = if ("tasks" in cfg.sections) d.getJSONArray("upcoming").objects().filter { it.getString("due") == day } else emptyList()
+    if (events.isEmpty() && todos.isEmpty() || !fits(22f * scale + rowDp)) return
+    note("Tomorrow")
+    events.forEach { if (fits(rowDp)) row(R.drawable.w_calendar, it.getString("title"), it.getString("start").ifEmpty { "all day" }, onRow = go("calendar")) }
+    todos.forEach { if (fits(rowDp)) todoRow(it) }
+  }
 
   private fun insight(d: JSONObject): String? =
     d.getJSONArray("insights").objects().firstOrNull()?.getString(if (cfg.privacy) "private" else "text")
@@ -453,8 +485,8 @@ class WidgetRender(
       note("No habits yet. Add one in Pulse.")
       return "habits"
     }
-    val due = list.filter { it.getBoolean("due") || it.getBoolean("done") }
-    header("Habits", "${due.count { it.getBoolean("done") }}/${due.size}")
+    val due = list.filter { it.getBoolean("task") }
+    header("Habits", "${due.count { it.getBoolean("done") }} of ${due.size}${if (narrow) "" else " today"}")
     if (list.size == 1 && !tall) {
       val h = list[0]
       habitRow(h, false)
@@ -464,11 +496,13 @@ class WidgetRender(
       if (fits(20f)) chart(weekStrip(JSONArray(List(7) { -1 }), 6), weekStrip(h.getJSONArray("week"), 6), "Last 7 days")
       return "habit:${h.getString("id")}"
     }
-    if (tall && fits(rowDp * list.size.coerceAtMost(5) + 70)) {
-      list.take(rows() - 2).forEach { habitRow(it, true) }
+    if (tall && fits(rowDp * list.size.coerceAtMost(3) + 22f * scale + daysDp())) {
+      val room = ((left - 22f * scale - daysDp()) / rowDp).toInt()
+      list.take(room).forEach { habitRow(it, true) }
       note("All habits, last 7 days")
-      val week = d.getJSONArray("week")
-      chart(weekStrip(JSONArray(List(7) { -1 }), 6), weekStrip(week, 6), "All habits, last 7 days")
+      val end = LocalDate.parse(today)
+      val names = (6 downTo 0).map { end.minusDays(it.toLong()).dayOfWeek.name.take(1) }
+      days(names, d.getJSONArray("week"), "All habits, last 7 days")
     } else {
       val n = if (list.size > rows()) rows() - 1 else rows()
       list.take(n.coerceAtLeast(1)).forEach { habitRow(it, true) }
@@ -504,21 +538,39 @@ class WidgetRender(
    * One white bitmap per level (and a faint one for days with nothing due), tinted by the
    * launcher so it follows day and night.
    */
-  private fun grid(levels: List<Int>, weeks: Int, cell: Int, label: String) {
+  /** `last` is the date of the final level. */
+  private fun grid(levels: List<Int>, weeks: Int, cell: Int, label: String, last: LocalDate, markLast: Boolean, stacked: Boolean = false) {
     val used = minOf(weeks, (levels.size + 6) / 7)
     val first = levels.size - ((levels.size - 1) % 7 + 1) - (used - 1) * 7
     val step = cell.toFloat()
-    val layers = List(6) { Bitmap.createBitmap(used * cell, 7 * cell, Bitmap.Config.ARGB_8888) }
+    val top = cell // one row for month names
+    val layers = List(6) { Bitmap.createBitmap(used * cell, top + 7 * cell, Bitmap.Config.ARGB_8888) }
+    val months = Bitmap.createBitmap(used * cell, top + 7 * cell, Bitmap.Config.ARGB_8888)
+    val monthCanvas = Canvas(months)
+    val ink = paint().apply { textSize = cell * 0.85f }
+    var named = -1
     val canvases = layers.map(::Canvas)
     for (i in first until levels.size) {
       val k = i - first
       val x = (k / 7) * step
-      val y = (k % 7) * step
+      val y = top + (k % 7) * step
+      val date = last.minusDays((levels.size - 1 - i).toLong())
+      // Name a month over its first column, leaving room for the text.
+      if (k % 7 == 0 && date.monthValue != named && date.plusDays(7).monthValue == date.monthValue && x + cell * 2 <= used * cell) {
+        named = date.monthValue
+        monthCanvas.drawText(date.format(DateTimeFormatter.ofPattern("MMM")), x, cell * 0.8f, ink)
+      }
       val level = levels[i]
       val box = RectF(x + step * 0.08f, y + step * 0.08f, x + step * 0.92f, y + step * 0.92f)
       canvases[level + 1].drawRoundRect(box, step * 0.2f, step * 0.2f, paint(if (level < 0) 110 else 255))
+      if (markLast && i == levels.size - 1) {
+        val ring = paint().apply { style = Paint.Style.STROKE; strokeWidth = step * 0.12f }
+        canvases[5].drawRoundRect(box, step * 0.2f, step * 0.2f, ring)
+      }
     }
-    val v = rv(R.layout.w_heat)
+    // Stacked bands take only their own height, so they sit together.
+    val v = rv(if (stacked) R.layout.w_heat_band else R.layout.w_heat)
+    v.bitmap(R.id.w_months, months, pal.muted)
     val tones = heatTones()
     listOf(R.id.w_none, R.id.w_l0, R.id.w_l1, R.id.w_l2, R.id.w_l3, R.id.w_l4).forEachIndexed { i, view ->
       v.bitmap(view, layers[i], if (i == 0) tones[0] else tones[i - 1])
@@ -547,9 +599,9 @@ class WidgetRender(
     else "Last 7 days ${pct("week")} · Last 30 days ${pct("month")}"
     note(summary, pal.text)
     // A tall widget stacks two halves of the year so the squares stay readable.
-    val bands = if (tall && !narrow) 2 else 1
+    val bands = if (tall) 2 else 1
     val w = (width - 24).coerceAtLeast(40)
-    val each = (left / bands - 8f).coerceAtLeast(35f)
+    val each = (left / bands - 8f - 12f).coerceAtLeast(35f)
     val cellDp = (each / 7f).coerceAtMost(20f)
     val weeks = (w / cellDp).toInt().coerceIn(1, 53 / bands)
     val cell = (cellDp * density).roundToInt().coerceIn(8, 24) // six layers per band: keep under the launcher's bitmap budget
@@ -557,9 +609,9 @@ class WidgetRender(
     if (bands == 2 && levels.size > weeks * 7) {
       // The newer band is the last `weeks` columns; the older one ends the week before it.
       val cut = levels.size - ((levels.size - 1) % 7 + 1) - (weeks - 1) * 7
-      grid(levels.subList(0, cut), weeks, cell, label)
+      grid(levels.subList(0, cut), weeks, cell, label, LocalDate.parse(today).minusDays((levels.size - cut).toLong()), false, true)
     }
-    grid(levels, weeks, cell, label)
+    grid(levels, weeks, cell, label, LocalDate.parse(today), true, bands == 2)
     left = 0f
     return "habits"
   }
@@ -593,13 +645,13 @@ class WidgetRender(
       big(known[0].second, known[0].first.lowercase())
       known.drop(1).forEach { if (fits(rowDp) && tall) row(R.drawable.w_circle, it.first, it.second) }
     }
-    if (tall || fits(48f)) {
-      val days = week.getJSONArray("days")
-      val flags = List(7) { if (days.getBoolean(it)) 1.0 else 0.0 }
-      if (fits(48f)) {
-        note("Workouts, Monday to Sunday")
-        chart(columns(flags, true), columns(flags, false), "$done workouts this week")
-      }
+    if (fits(daysDp())) {
+      val did = week.getJSONArray("days")
+      days(
+        listOf("M", "T", "W", "T", "F", "S", "S"),
+        JSONArray(List(7) { if (did.getBoolean(it)) 4 else -1 }),
+        "$done workouts this week, Monday to Sunday",
+      )
     }
     return "workouts"
   }
@@ -616,14 +668,17 @@ class WidgetRender(
     )
     if (target != null) {
       val rest = target - kcal
-      big("$atLeast${num(Math.rint(kcal))} kcal", if (rest >= 0) "${num(Math.rint(rest))} of ${num(target)} left" else "${num(Math.rint(-rest))} over ${num(target)}")
+      // Meals without energy figures mean more was eaten, so less than this is left.
+      val atMost = if (atLeast.isEmpty()) "" else "≤"
+      if (rest >= 0) big("$atMost${num(Math.rint(rest))}", "kcal left of ${num(target)}")
+      else big("$atLeast${num(Math.rint(-rest))}", "kcal over ${num(target)}", pal.error)
     } else {
       big("$atLeast${num(Math.rint(kcal))} kcal", "eaten today, no target set")
     }
     val macros = listOf("protein" to "Protein", "carbs" to "Carbs", "fat" to "Fat").map { (k, label) ->
       val value = n.getDouble(k)
       val goal = if (t.isNull(k)) null else t.getDouble(k)
-      val text = "${num(Math.rint(value))}${if (goal != null && !narrow) "/${num(goal)}" else ""} g"
+      val text = "${num(Math.rint(value))}${if (goal != null) "/${num(goal)}" else ""} g"
       Triple(label, text, if (goal != null && goal > 0) value / goal else 0.0)
     }
     if (cfg.rings && fits(70f)) {
@@ -647,7 +702,7 @@ class WidgetRender(
     money("budget_left")?.let {
       val used = f.getDouble("budget_used")
       if (fits(26f * scale)) {
-        bar(if (cfg.privacy) "Budgets" else "Budget left", it, if (cfg.privacy) 0.0 else used, if (used > 1 && !cfg.privacy) pal.error else pal.accent)
+        bar(if (cfg.privacy) "Budgets" else "${if (narrow) "" else "Budgets "}${(used * 100).roundToInt()}% used", if (cfg.privacy) it else if (narrow) "" else "$it left", if (cfg.privacy) 0.0 else used, if (used > 1 && !cfg.privacy) pal.error else pal.accent)
       }
     }
     if (tall) {
@@ -677,11 +732,9 @@ class WidgetRender(
     data class Item(val day: String, val order: String, val draw: () -> Unit)
     val items = mutableListOf<Item>()
     d.getJSONArray("events").objects().filter { it.getString("day") <= end }.forEach { e ->
-      val day = e.getString("day")
       val time = e.getString("start")
-      items += Item(day, "1$time") {
-        val at = time.ifEmpty { "all day" }
-        row(R.drawable.w_calendar, e.getString("title"), if (day == today) at else "${dayName(day)} $at".takeIf { !narrow } ?: dayName(day), onRow = go("calendar"))
+      items += Item(e.getString("day"), "1$time") {
+        row(R.drawable.w_calendar, e.getString("title"), time.ifEmpty { "all day" }, onRow = go("calendar"))
       }
     }
     d.getJSONArray("todos").objects().filter { !it.getBoolean("done") }.forEach { t ->
@@ -689,16 +742,26 @@ class WidgetRender(
       items += Item(today, "2") { todoRow(t, if (overdue) "overdue" else "") }
     }
     d.getJSONArray("upcoming").objects().filter { it.getString("due") <= end }.forEach { t ->
-      items += Item(t.getString("due"), "2") { todoRow(t, dayName(t.getString("due"))) }
+      items += Item(t.getString("due"), "2") { todoRow(t) }
     }
     items.sortWith(compareBy({ it.day }, { it.order }))
     if (items.isEmpty()) {
       note("Nothing coming up.")
       return "calendar"
     }
-    val n = if (items.size > rows()) rows() - 1 else rows()
-    items.take(n.coerceAtLeast(1)).forEach { it.draw() }
-    if (items.size > n.coerceAtLeast(1) && fits(20f)) note("+${items.size - n.coerceAtLeast(1)} more")
+    var shown = 0
+    var group = ""
+    for (item in items) {
+      val heading = if (item.day != group) 22f * scale else 0f
+      // Keep a line for "+N more" unless this is the last item.
+      val spare = if (shown < items.size - 1) 20f * scale else 0f
+      if (!fits(heading + rowDp + spare) && shown > 0) break
+      if (heading > 0) note(dayName(item.day))
+      group = item.day
+      item.draw()
+      shown++
+    }
+    if (items.size > shown && fits(20f)) note("+${items.size - shown} more")
     return "calendar"
   }
 
@@ -716,7 +779,7 @@ class WidgetRender(
     if (narrow && list.size > 2 && height >= 110) {
       list.chunked(2).forEach(::buttons)
     } else {
-      buttons(if (width < 180) list.take(2) else list)
+      buttons(if (width < 150) list.take(2) else list)
     }
     space()
     return "today"
@@ -732,7 +795,8 @@ class WidgetRender(
     buttons(
       if (paired) listOf(
         Triple(R.drawable.w_chat, "New chat", "chat_new"), Triple(R.drawable.w_mic, "Voice", "voice"),
-      ) else listOf(Triple(R.drawable.w_chat, "Open Wren", "chat"))
+      ) else listOf(Triple(R.drawable.w_chat, "Open Wren", "chat")),
+      face = width >= 150,
     )
     space()
     return "chat"

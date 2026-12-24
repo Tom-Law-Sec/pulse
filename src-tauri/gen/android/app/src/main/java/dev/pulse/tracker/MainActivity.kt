@@ -42,7 +42,11 @@ class MainActivity : TauriActivity() {
   }
   override fun onCreate(savedInstanceState: Bundle?) {
     // Dark-first app: always light status/nav icons, whatever the system theme.
-    enableEdgeToEdge(SystemBarStyle.dark(Color.TRANSPARENT), SystemBarStyle.dark(Color.TRANSPARENT))
+    // Bar icons follow the system theme, like the window behind them (@color/pulse_bg).
+    enableEdgeToEdge(
+      SystemBarStyle.auto(Color.TRANSPARENT, Color.TRANSPARENT),
+      SystemBarStyle.auto(Color.TRANSPARENT, Color.TRANSPARENT),
+    )
     super.onCreate(savedInstanceState)
     WrenNotify.takeIntent(intent) // a tap that started the app
     // Android WebView reports env(safe-area-inset-*) as 0, so inset the WebView natively instead.

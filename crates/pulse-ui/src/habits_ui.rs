@@ -338,6 +338,9 @@ pub fn HabitRow(
         move |_| nav.push(Screen::HabitDetail(id.clone()))
     };
     let direct_toggle = h.kind != HabitKind::Amount && h.steps.is_empty();
+    // Counts such as glasses of water go up by one tap. Big targets (minutes, pages) open the
+    // editor, where +1 would be useless.
+    let plus_one = h.kind == HabitKind::Amount && h.steps.is_empty() && h.target <= 20.0;
     let pressed = if h.kind == HabitKind::Avoid {
         item.value > 0.0
     } else {
@@ -350,6 +353,9 @@ pub fn HabitRow(
             if direct_toggle {
                 let v = (value <= 0.0).then_some(1.0);
                 ctx.act::<()>("set_habit_log", log_args(&id, today, v, vec![]), |_| ());
+            } else if plus_one {
+                let v = Some(value + 1.0);
+                ctx.act::<()>("set_habit_log", log_args(&id, today, v, vec![]), |_| ());
             } else {
                 sheet.set(true);
             }
@@ -357,6 +363,7 @@ pub fn HabitRow(
     };
     let (check_icon, check_label) = match h.kind {
         HabitKind::Avoid => (icondata::LuBan, format!("Log a slip for {} today", h.name)),
+        HabitKind::Amount if plus_one => (icondata::LuPlus, format!("Add 1 to {} today", h.name)),
         HabitKind::Amount => (icondata::LuPlus, format!("Log {} for today", h.name)),
         HabitKind::Check if !h.steps.is_empty() => {
             (icondata::LuListChecks, format!("Checklist for {}", h.name))
@@ -382,7 +389,7 @@ pub fn HabitRow(
                 <IconButton icon=icondata::LuChevronUp label="Move up" disabled=!up on_click=Callback::new(move |_| mv.run(-1))/>
                 <IconButton icon=icondata::LuChevronDown label="Move down" disabled=!down on_click=Callback::new(move |_| mv.run(1))/>
             })}
-            <button class="check" class:small=tagged class:on=pressed class:slip=h.kind == HabitKind::Avoid
+            <button class="check" class:small=tagged class:on=pressed class:add=plus_one class:slip=h.kind == HabitKind::Avoid
                 style:--progress=progress.clone().map(|p| format!("{p}%")).unwrap_or_default()
                 class:partial=progress.is_some()
                 aria-label=check_label aria-pressed=pressed.to_string() on:click=action>
@@ -393,6 +400,17 @@ pub fn HabitRow(
             <DayEditor habit=editor_habit.clone() date=today value=value steps_done=steps_done.clone() open=sheet/>
         </Sheet>
     }
+}
+
+/// Avoid habits, listed apart from tasks and never counted with them.
+#[component]
+pub fn Avoiding(habits: Vec<HabitToday>, today: NaiveDate) -> impl IntoView {
+    (!habits.is_empty()).then(|| view! {
+        <section class="section">
+            <h2 class="section-title">"Staying clear of"</h2>
+            <div class="habit-list">{habits.into_iter().map(|item| view! { <HabitRow item=item today=today/> }).collect_view()}</div>
+        </section>
+    })
 }
 
 // ---------- to-dos ----------
@@ -528,17 +546,6 @@ pub fn HabitsScreen() -> impl IntoView {
                     {if has_habits {
                         view! {
                             <section class="section">
-                                <div class="section-head"><h2 class="section-title">"All habits"</h2><span class="mono">"Last 12 months"</span></div>
-                                <div class="card">
-                                    <Heatmap cells=o.heatmap.clone() label="All habits, last 12 months".into() noun="habits".to_string()/>
-                                    <div class="hm-stats" aria-label="Completed">
-                                        <div class="figure"><b>{pct(o.rate_7)}</b><span>"Last 7 days"</span></div>
-                                        <div class="figure"><b>{pct(o.rate_30)}</b><span>"Last 30 days"</span></div>
-                                        <div class="figure"><b>{pct(o.rate_365)}</b><span>"Last year"</span></div>
-                                    </div>
-                                </div>
-                            </section>
-                            <section class="section">
                                 <div class="section-head">
                                     <h2 class="section-title">"Habits"</h2>
                                     <Show when=move || { n > 1 }>
@@ -548,6 +555,17 @@ pub fn HabitsScreen() -> impl IntoView {
                                     </Show>
                                 </div>
                                 <div class="habit-list">{rows}</div>
+                            </section>
+                            <section class="section">
+                                <div class="section-head"><h2 class="section-title">"All habits"</h2><span class="mono">"12 months · swipe"</span></div>
+                                <div class="card">
+                                    <Heatmap cells=o.heatmap.clone() label="All habits, last 12 months".into() noun="habits".to_string()/>
+                                    <div class="hm-stats" aria-label="Completed">
+                                        <div class="figure"><b>{pct(o.rate_7)}</b><span>"Last 7 days"</span></div>
+                                        <div class="figure"><b>{pct(o.rate_30)}</b><span>"Last 30 days"</span></div>
+                                        <div class="figure"><b>{pct(o.rate_365)}</b><span>"Last year"</span></div>
+                                    </div>
+                                </div>
                             </section>
                         }.into_any()
                     } else {
@@ -577,7 +595,11 @@ pub fn TodayHabits() -> impl IntoView {
         Some(Ok(o)) => {
             let today = o.today;
             let any_habits = !o.habits.is_empty();
-            let due: Vec<HabitToday> = o.habits.into_iter().filter(|h| h.due || h.done).collect();
+            let (avoid, rest): (Vec<HabitToday>, Vec<HabitToday>) = o
+                .habits
+                .into_iter()
+                .partition(|h| h.habit.kind == HabitKind::Avoid);
+            let due: Vec<HabitToday> = rest.into_iter().filter(|h| h.is_task()).collect();
             let open_count = due.iter().filter(|h| !h.done).count();
             let habits_card = if !any_habits {
                 view! { <Card><EmptyState icon=icondata::LuListChecks title="No habits yet"
@@ -598,6 +620,7 @@ pub fn TodayHabits() -> impl IntoView {
                         </div>
                         {habits_card}
                     </section>
+                    <Avoiding habits=avoid today=today/>
                     {any_habits.then(|| view! { <section class="section">
                         <h2 class="section-title">"Last 3 months"</h2>
                         <Heatmap cells=o.heatmap.clone() label="All habits, last 3 months".into() noun="habits".to_string()/>

@@ -450,14 +450,33 @@ pub fn excerpt(md: &str, max_chars: usize) -> String {
                 text.push_str(parse_target(&t).1);
             }
             Event::Text(t) | Event::Code(t) => text.push_str(&t),
-            Event::SoftBreak | Event::HardBreak | Event::End(_) => text.push(' '),
+            Event::SoftBreak
+            | Event::HardBreak
+            | Event::End(
+                TagEnd::Paragraph
+                | TagEnd::Heading(_)
+                | TagEnd::Item
+                | TagEnd::CodeBlock
+                | TagEnd::TableCell,
+            ) => text.push('\n'),
             _ => {}
         }
         if text.len() > max_chars * 4 {
             break;
         }
     }
-    let collapsed = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut collapsed = String::new();
+    for line in text.lines() {
+        let line = line.split_whitespace().collect::<Vec<_>>().join(" ");
+        if line.is_empty() {
+            continue;
+        }
+        if !collapsed.is_empty() {
+            let stopped = collapsed.ends_with(['.', ',', ':', ';', '!', '?']);
+            collapsed.push_str(if stopped { " " } else { ", " });
+        }
+        collapsed.push_str(&line);
+    }
     match collapsed.char_indices().nth(max_chars) {
         Some((i, _)) => format!("{}…", collapsed[..i].trim_end()),
         None => collapsed,
@@ -635,7 +654,7 @@ mod tests {
     fn excerpt_is_plain_text() {
         assert_eq!(
             excerpt("# Title\n\nSome **bold** text", 100),
-            "Title Some bold text"
+            "Title, Some bold text"
         );
         assert_eq!(excerpt("abcdefghij", 4), "abcd…");
         assert_eq!(excerpt("<script>x</script>", 50), "");

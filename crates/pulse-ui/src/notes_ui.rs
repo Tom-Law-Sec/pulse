@@ -36,6 +36,40 @@ fn short_date(rfc3339: &str) -> String {
         .unwrap_or_default()
 }
 
+/// Under "Recent", pinned notes come first and the rest are headed by day, so no row repeats
+/// its date. Other sorts stay one list with dates.
+fn grouped(notes: Vec<NoteSummary>, sort: NoteSort) -> AnyView {
+    if sort != NoteSort::Updated {
+        return view! { <div class="list">{notes.into_iter().map(|n| view! { <NoteRow n=n dated=true/> }).collect_view()}</div> }.into_any();
+    }
+    let today = chrono::Local::now().format("%-d %b %Y").to_string();
+    let mut groups: Vec<(String, Vec<NoteSummary>)> = Vec::new();
+    for n in notes {
+        let day = short_date(&n.updated_at);
+        let name = if n.pinned {
+            "Pinned".to_string()
+        } else if day == today {
+            "Today".to_string()
+        } else {
+            day
+        };
+        match groups.last_mut() {
+            Some(g) if g.0 == name => g.1.push(n),
+            _ => groups.push((name, vec![n])),
+        }
+    }
+    groups
+        .into_iter()
+        .map(|(name, notes)| view! {
+            <section class="section">
+                <h2 class="section-title">{name}</h2>
+                <div class="list">{notes.into_iter().map(|n| view! { <NoteRow n=n/> }).collect_view()}</div>
+            </section>
+        })
+        .collect_view()
+        .into_any()
+}
+
 fn now_ms() -> f64 {
     window().performance().map(|p| p.now()).unwrap_or(0.0)
 }
@@ -85,7 +119,7 @@ pub fn export(ctx: Ctx, ids: Option<Vec<String>>) {
 // ---------------------------------------------------------------- rows
 
 #[component]
-fn NoteRow(n: NoteSummary) -> impl IntoView {
+fn NoteRow(n: NoteSummary, #[prop(optional)] dated: bool) -> impl IntoView {
     let nav = use_nav();
     let id = n.id.clone();
     let mut meta: Vec<String> = Vec::new();
@@ -101,7 +135,9 @@ fn NoteRow(n: NoteSummary) -> impl IntoView {
                 .join(" "),
         );
     }
-    meta.push(short_date(&n.updated_at));
+    if dated {
+        meta.push(short_date(&n.updated_at));
+    }
     view! {
         <button type="button" class="note-row" on:click=move |_| nav.push(Screen::Note(Some(id.clone()), None))>
             <span class="note-title">
@@ -109,7 +145,7 @@ fn NoteRow(n: NoteSummary) -> impl IntoView {
                 {display_title(&n.title)}
             </span>
             {(!n.excerpt.is_empty()).then(|| view! { <span class="note-excerpt">{n.excerpt.clone()}</span> })}
-            <span class="note-meta">{meta.join(" · ")}</span>
+            {(!meta.is_empty()).then(|| view! { <span class="note-meta">{meta.join(" · ")}</span> })}
         </button>
     }
 }
@@ -215,11 +251,6 @@ pub fn NotesScreen() -> impl IntoView {
     let hits = search_resource(query, ctx);
     let new_note = Callback::new(move |_| nav.push(Screen::Note(None, None)));
 
-    let sort_chip = move |label: &'static str, s: NoteSort| {
-        view! { <Chip label=label.into() selected=Signal::derive(move || filter.get().sort == s)
-        on_click=Callback::new(move |_| filter.update(|f| f.sort = s))/> }
-    };
-
     let browse = move || {
         let chips = move || {
             facets.get().and_then(Result::ok).map(|fc| {
@@ -247,11 +278,6 @@ pub fn NotesScreen() -> impl IntoView {
         };
         view! {
             {chips}
-            <div class="chip-row" role="group" aria-label="Sort">
-                {sort_chip("Recent", NoteSort::Updated)}
-                {sort_chip("Created", NoteSort::Created)}
-                {sort_chip("A–Z", NoteSort::Title)}
-            </div>
             {move || match list.get() {
                 None => view! { <Loading rows=4/> }.into_any(),
                 Some(Err(e)) => view! { <ErrorState message=e on_retry=Callback::new(move |_| ctx.refresh.update(|n| *n += 1))/> }.into_any(),
@@ -262,7 +288,7 @@ pub fn NotesScreen() -> impl IntoView {
                 }.into_any(),
                 Some(Ok(v)) if v.is_empty() => view! { <p class="muted">"No notes match this filter."</p> }.into_any(),
                 Some(Ok(v)) => view! {
-                    <div class="list">{v.into_iter().map(|n| view! { <NoteRow n=n/> }).collect_view()}</div>
+                    {grouped(v, filter.get().sort)}
                 }.into_any(),
             }}
         }
@@ -270,7 +296,21 @@ pub fn NotesScreen() -> impl IntoView {
 
     view! {
         <div class="stack">
-            <SearchBox query=query/>
+            <div class="search-row">
+                <SearchBox query=query/>
+                <select class="sort-pick" aria-label="Sort notes" on:change=move |e| {
+                    let s = match event_target_value(&e).as_str() {
+                        "created" => NoteSort::Created,
+                        "title" => NoteSort::Title,
+                        _ => NoteSort::Updated,
+                    };
+                    filter.update(|f| f.sort = s);
+                }>
+                    <option value="recent" selected=move || filter.get_untracked().sort == NoteSort::Updated>"Recent"</option>
+                    <option value="created" selected=move || filter.get_untracked().sort == NoteSort::Created>"Created"</option>
+                    <option value="title" selected=move || filter.get_untracked().sort == NoteSort::Title>"A–Z"</option>
+                </select>
+            </div>
             {move || if query.with(|q| q.trim().is_empty()) {
                 browse().into_any()
             } else {
@@ -905,7 +945,7 @@ pub fn EntityNotes(kind: EntityKind, id: String) -> impl IntoView {
             </div>
             {move || match notes.get() {
                 Some(Ok(v)) if !v.is_empty() => view! {
-                    <div class="list">{v.into_iter().map(|n| view! { <NoteRow n=n/> }).collect_view()}</div>
+                    <div class="list">{v.into_iter().map(|n| view! { <NoteRow n=n dated=true/> }).collect_view()}</div>
                 }.into_any(),
                 Some(Ok(_)) => view! { <p class="muted t-sm">"No linked notes."</p> }.into_any(),
                 Some(Err(e)) => view! { <p class="muted t-sm">{e}</p> }.into_any(),

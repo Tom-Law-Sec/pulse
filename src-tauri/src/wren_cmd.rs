@@ -28,7 +28,7 @@ pub fn wren_chat(
             .overview(today, 1)?
             .habits
             .into_iter()
-            .filter(|h| h.due && !h.done)
+            .filter(|h| h.is_task() && !h.done)
             .map(|h| h.habit.name)
             .collect();
         let events = d

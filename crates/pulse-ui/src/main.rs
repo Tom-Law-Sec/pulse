@@ -78,7 +78,7 @@ fn drawer_counts(ctx: Ctx) -> LocalResource<(Option<String>, Option<String>)> {
                     .await
                     .ok()
                     .map(|o| {
-                        let due: Vec<_> = o.habits.iter().filter(|h| h.due || h.done).collect();
+                        let due: Vec<_> = o.habits.iter().filter(|h| h.is_task()).collect();
                         format!("{}/{}", due.iter().filter(|h| h.done).count(), due.len())
                     })
                     .filter(|s| s != "0/0");
@@ -161,6 +161,39 @@ fn Sidebar(open: RwSignal<bool>) -> impl IntoView {
                 <span class="mono">{foot}</span>
             </div>
         </nav>
+    }
+}
+
+/// The four everyday sections one thumb tap away; More opens the sidebar for the rest.
+/// Shown on those sections' own screens only, not on editors, the logger or chat.
+#[component]
+fn BottomBar(drawer: RwSignal<bool>) -> impl IntoView {
+    const TABS: [(Screen, &str); 4] = [
+        (Screen::Today, "Today"),
+        (Screen::Habits, "Habits"),
+        (Screen::Workouts, "Train"),
+        (Screen::Finance, "Money"),
+    ];
+    let nav = use_nav();
+    let shown = move || nav.at_section_root() && nav.current() != Screen::Chat;
+    view! {
+        <Show when=shown>
+            <nav class="bottom-bar" aria-label="Main">
+                {TABS.iter().map(|(s, label)| {
+                    let icon = SECTIONS.iter().find(|t| t.0 == *s).map_or(icondata::LuHouse, |t| t.2);
+                    let (s1, s2, s3) = (s.clone(), s.clone(), s.clone());
+                    view! {
+                        <button type="button" class:active=move || nav.section() == s1
+                            aria-current=move || (nav.section() == s2).then_some("page")
+                            on:click=move |_| nav.tab(s3.clone())
+                        ><Icon icon=icon/><span>{*label}</span></button>
+                    }
+                }).collect_view()}
+                <button type="button" class:active=move || !TABS.iter().any(|t| t.0 == nav.section())
+                    on:click=move |_| drawer.set(true)
+                ><Icon icon=icondata::LuEllipsis/><span>"More"</span></button>
+            </nav>
+        </Show>
     }
 }
 
@@ -544,6 +577,7 @@ fn App() -> impl IntoView {
                 <IconButton icon=icondata::LuX label="Dismiss" on_click=Callback::new(move |_| ctx.toast.set(None))/>
             </div>
         })}
+        <BottomBar drawer=drawer/>
         <Sidebar open=drawer/>
     }
 }

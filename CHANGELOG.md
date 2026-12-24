@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.14
+
+- New bottom bar: Today, Habits, Train, Money and More.
+- Wren has a new crane look, and it is now the app icon.
+- Refreshed Today, Habits, Workouts, Finance, Calendar and Notes screens.
+- Redrawn home screen widgets.
+
 ## 0.1.13
 
 - Fixed: a phone syncing from scratch could stop with "Storage error", leaving finances missing. Update your hub.

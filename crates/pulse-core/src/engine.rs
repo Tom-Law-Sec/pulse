@@ -358,7 +358,8 @@ pub fn quantise(ratio: f64) -> u8 {
 pub fn overall_cell(habits: &[History], d: NaiveDate) -> HeatCell {
     let (mut due, mut done) = (0u32, 0u32);
     for h in habits {
-        if h.is_due(d) {
+        // Same rule as `HabitToday::is_task`: avoid habits are not counted.
+        if h.kind != HabitKind::Avoid && h.is_due(d) {
             due += 1;
             done += h.done(d) as u32;
         }
@@ -778,5 +779,13 @@ mod tests {
         }
         assert!(p.strength(d("2026-12-14")) >= 99);
         assert_eq!(perfect.strength(d("2026-12-14")), 0);
+    }
+
+    #[test]
+    fn avoid_habits_are_not_counted_in_the_overall_cell() {
+        let check = h(HabitKind::Check, "2026-12-01", Schedule::Daily, &[]);
+        let avoid = h(HabitKind::Avoid, "2026-12-01", Schedule::Daily, &[]);
+        let cell = overall_cell(&[check, avoid], d("2026-12-14"));
+        assert_eq!((cell.done, cell.due), (0, 1));
     }
 }

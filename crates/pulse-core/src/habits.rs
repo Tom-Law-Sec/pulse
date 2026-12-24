@@ -462,7 +462,9 @@ impl Db {
         HabitToday {
             due: hist.is_due(today),
             value: hist.logs.get(&today).copied().unwrap_or(0.0),
-            done: hist.logs.contains_key(&today) && hist.done(today),
+            // A clean avoid day has no log at all, and is done.
+            done: (h.kind == HabitKind::Avoid || hist.logs.contains_key(&today))
+                && hist.done(today),
             streak: hist.streak(today),
             period: hist.period_progress(today),
             steps_done,

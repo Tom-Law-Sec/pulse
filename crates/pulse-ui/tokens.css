@@ -17,6 +17,7 @@
   --surface-3: #2c2c2f;     /* pressed */
   --border: rgb(237 237 237 / 0.08);
   --border-strong: rgb(237 237 237 / 0.16);
+  --control-border: #707076;   /* unchecked controls, 3:1 on card */
   --highlight: inset 0 1px 0 rgb(255 255 255 / 0.06);
 
   /* text: primary / secondary / muted */

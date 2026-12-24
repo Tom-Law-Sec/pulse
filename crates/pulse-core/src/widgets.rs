@@ -66,6 +66,7 @@ impl Db {
                 // Only a plain check habit can be completed without opening the app.
                 "toggle": h.habit.kind == HabitKind::Check && h.habit.steps.is_empty(),
                 "due": h.due,
+                "task": h.is_task(),
                 "done": h.done,
                 "value": h.value,
                 "target": match h.habit.kind {

@@ -114,6 +114,14 @@ pub struct HabitToday {
     pub period: Option<(u32, u32)>,
 }
 
+impl HabitToday {
+    /// The one rule for every habit count: due (or done) today, and not an avoid habit.
+    /// Avoid habits are something to stay clear of, not a task.
+    pub fn is_task(&self) -> bool {
+        self.habit.kind != HabitKind::Avoid && (self.due || self.done)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct HabitStats {
     /// Share of finished units (days or periods) that were met; `None` when there were none.

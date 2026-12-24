@@ -8,7 +8,6 @@ use crate::nav::{Screen, use_nav};
 use crate::workouts_ui::{summary_line, thousands};
 use chrono::{Datelike, Local, NaiveDate};
 use leptos::prelude::*;
-use leptos_icons::Icon;
 use pulse_types::*;
 use serde::Deserialize;
 use serde_json::json;
@@ -39,8 +38,8 @@ pub fn TodayScreen() -> impl IntoView {
             <crate::hub_ui::HubBanner/>
             <Welcome/>
             <WrenPanel/>
-            <TasksAndHabits/>
             <Schedule/>
+            <TasksAndHabits/>
             <Numbers/>
             <Insights/>
             <LastWorkout/>
@@ -49,17 +48,11 @@ pub fn TodayScreen() -> impl IntoView {
     }
 }
 
-/// Wren's latest message with its suggested replies, and the way into the chat.
+/// Wren in one line: the latest message and the way into the chat, where the replies are.
 #[component]
 fn WrenPanel() -> impl IntoView {
     let nav = use_nav();
     let chat = crate::chat::use_chat();
-    let ask = move |q: Option<String>| {
-        if let Some(q) = q {
-            chat.send(q, || ());
-        }
-        nav.tab(Screen::Chat);
-    };
     let mood = crate::hub_ui::wren_mood(chat.state);
     let said = move || {
         if chat.paired() {
@@ -73,39 +66,12 @@ fn WrenPanel() -> impl IntoView {
         chat.msgs
             .with(|m| m.iter().rev().find(|m| m.from_wren).map(|m| m.text.clone()))
     };
-    // Wren's own suggested replies; before any, the two quick questions.
-    let replies = move || {
-        let r = chat.replies.get();
-        if r.is_empty() {
-            vec![
-                "What's left today?".to_string(),
-                "Did I train today?".to_string(),
-            ]
-        } else {
-            r
-        }
-    };
     view! {
-        <section class="wren-hero" aria-label="Wren">
-            <div class="wren-hero-top">
-                <crate::wren::Wren state=mood size=76/>
-                <div class="wren-say">
-                    <span class="mono">"Wren · "{move || mood.get().label()}</span>
-                    <p>{move || said().unwrap_or_else(|| "Ask me about your day.".to_string())}</p>
-                </div>
-            </div>
-            <div class="replies">
-                {move || replies().into_iter().enumerate().map(|(i, r)| {
-                    let q = r.clone();
-                    let v = if i == 0 { Variant::Primary } else { Variant::Secondary };
-                    view! { <Button variant=v on_click=Callback::new(move |_| ask(Some(q.clone())))>{r}</Button> }
-                }).collect_view()}
-            </div>
-            <button class="ask-wren" on:click=move |_| ask(None)>
-                <span>"Ask Wren"</span>
-                <span class="send" aria-hidden="true"><Icon icon=icondata::LuArrowUp/></span>
-            </button>
-        </section>
+        <button class="wren-line" aria-label="Ask Wren" on:click=move |_| nav.tab(Screen::Chat)>
+            <crate::wren::Wren state=mood size=40/>
+            <span class="wren-line-text">{move || said().unwrap_or_else(|| "Ask me about your day.".to_string())}</span>
+            <span class="wren-line-ask">"Ask"</span>
+        </button>
     }
 }
 
@@ -138,24 +104,27 @@ fn TasksAndHabits() -> impl IntoView {
         Some(Ok(o)) => {
             let today = o.today;
             let any_habits = !o.habits.is_empty();
-            let due: Vec<HabitToday> = o.habits.into_iter().filter(|h| h.due || h.done).collect();
+            let (avoid, rest): (Vec<HabitToday>, Vec<HabitToday>) =
+                o.habits.into_iter().partition(|h| h.habit.kind == pulse_types::HabitKind::Avoid);
+            let due: Vec<HabitToday> = rest.into_iter().filter(|h| h.is_task()).collect();
             let total = due.len() + o.todos.len();
             let done = due.iter().filter(|h| h.done).count() + o.todos.iter().filter(|t| t.done).count();
             let (current, best) = day_streaks(&o.heatmap, today);
             let recent: Vec<HeatCell> = o.heatmap.iter().rev().take(18 * 7).rev().cloned().collect();
             let rate = o.rate_30.map_or("–".to_string(), |r| format!("{:.0}%", r * 100.0));
             let habit_rows = due.into_iter().map(|item| view! {
-                <crate::habits_ui::HabitRow item=item today=today tagged=true/>
+                <crate::habits_ui::HabitRow item=item today=today/>
             }).collect_view();
             view! {
                 <section class="section">
                     <div class="section-head">
-                        <h2 class="section-title">"Tasks"</h2>
+                        <h2 class="section-title">"To do today"</h2>
                         <span class="mono">{(total > 0).then(|| format!("{done} of {total}"))}</span>
                     </div>
                     {(total>0).then(|| bar(pct(done as i64,total as i64)))}
                     <crate::habits_ui::Todos todos=o.todos.clone() today=today>{habit_rows}</crate::habits_ui::Todos>
                 </section>
+                <crate::habits_ui::Avoiding habits=avoid today=today/>
                 <section class="section">
                     <div class="section-head">
                         <h2 class="section-title">"Habits"</h2>
@@ -225,7 +194,7 @@ fn Schedule() -> impl IntoView {
                 .count();
         let head = view! {
             <div class="section-head">
-                <h2 class="section-title">"Schedule"</h2>
+                <h2 class="section-title">"Next"</h2>
                 <span class="mono">{(left > 0).then(|| format!("{left} left"))}</span>
             </div>
         };
@@ -234,12 +203,21 @@ fn Schedule() -> impl IntoView {
                 <p class="muted t-sm">"Nothing scheduled today."</p>
             </Card> }.into_any();
         }
-        // Google-Calendar-style hour grid for today's events; tap a block to open it.
-        let grid = (!ev.is_empty()).then(|| {
-            let t = today();
-            let (a, b) = crate::calendar_ui::compact_hours(&ev, t);
-            view! { <Card>{crate::calendar_ui::day_grid(&ev, t, a, b)}</Card> }
-        });
+        let next = ev
+            .iter()
+            .filter(|e| e.all_day || e.last_day > day || e.end_hm > now)
+            .min_by_key(|e| (e.all_day, e.start_hm.clone()))
+            .map(|e| {
+                let when = if e.all_day {
+                    "All day".to_string()
+                } else {
+                    e.start_hm.clone()
+                };
+                let title = e.summary.clone();
+                view! { <Card on_click=Callback::new(move |_| nav.push(Screen::Calendar))>
+                    <p class="row-title">{title}</p><p class="muted t-sm">{when}</p>
+                </Card> }
+            });
         let s_rows = sessions.into_iter().map(|s| {
             let sub = if s.cardio { format!("{} · cardio", s.program_name) } else {
                 format!("{} · {} exercise{}", s.program_name, s.exercise_count, if s.exercise_count == 1 { "" } else { "s" })
@@ -259,7 +237,7 @@ fn Schedule() -> impl IntoView {
                 </div>
             }
         }).collect_view();
-        view! { {head} {grid} <div class="list">{s_rows}</div> }.into_any()
+        view! { {head} {next} <div class="list">{s_rows}</div> }.into_any()
     };
     view! {
         <section class="section">

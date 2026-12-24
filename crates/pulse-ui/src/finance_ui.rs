@@ -127,6 +127,42 @@ fn gbp(v: &serde_json::Value) -> String {
         .map_or_else(|| "—".into(), |p| format_minor(p, "GBP"))
 }
 
+/// What is left across the categories that have a budget.
+fn budget_line(s: &MonthSummary, currency: &str) -> Option<impl IntoView + use<>> {
+    let (mut budget, mut spent) = (0i64, 0i64);
+    for c in &s.by_category {
+        if let Some(b) = c.budget_minor {
+            budget += b;
+            spent += c.total_minor;
+        }
+    }
+    (budget > 0).then(|| {
+        let used = spent.saturating_mul(100) / budget;
+        let rest = budget - spent;
+        let left = if rest >= 0 {
+            format!("{} left", format_minor(rest, currency))
+        } else {
+            format!("{} over", format_minor(-rest, currency))
+        };
+        view! { <p class="t-sm muted">{format!("Budgeted categories: {left}, {used}% used")}</p> }
+    })
+}
+
+/// "24 Dec 2026" for an ISO date; anything else is shown as it came.
+fn real_date(iso: &str) -> String {
+    iso.get(..10)
+        .and_then(|d| d.parse::<NaiveDate>().ok())
+        .map_or_else(|| iso.to_string(), |d| d.format("%-d %b %Y").to_string())
+}
+
+/// "fixed_income" reads as "Fixed income".
+fn capital(s: &str) -> String {
+    let s = s.replace('_', " ");
+    let mut c = s.chars();
+    c.next()
+        .map_or_else(String::new, |f| f.to_uppercase().chain(c).collect())
+}
+
 /// Bars for a share map like {"equity": 71.2, "cash": 3.1}, biggest first. Names come from the
 /// finance app's data: shown as text only.
 fn share_rows(m: &serde_json::Value) -> impl IntoView + use<> {
@@ -143,7 +179,7 @@ fn share_rows(m: &serde_json::Value) -> impl IntoView + use<> {
         <div class="cat-list">
             {v.into_iter().filter(|r| r.1 > 0.0).map(|(name, pct)| view! {
                 <div class="cat-row">
-                    <span class="cat-name">{name}</span>
+                    <span class="cat-name">{capital(&name)}</span>
                     <span class="mono">{format!("{pct:.0}%")}</span>
                     <svg class="cat-bar" viewBox="0 0 100 4" preserveAspectRatio="none" aria-hidden="true">
                         <rect width="100" height="4" rx="2" class="cat-track"/>
@@ -158,12 +194,7 @@ fn share_rows(m: &serde_json::Value) -> impl IntoView + use<> {
 /// Net worth, investments and ISA allowance from Ada Finance (D47). Nothing shows until the
 /// hub has copied them.
 #[component]
-fn Overview() -> impl IntoView {
-    let ctx = use_ctx();
-    let data = LocalResource::new(move || {
-        ctx.refresh.track();
-        async move { ipc::call0::<serde_json::Value>("finance_dashboard").await }
-    });
+fn Overview(data: LocalResource<Result<serde_json::Value, String>>) -> impl IntoView {
     move || {
         let Some(Ok(d)) = data.get() else { return None };
         if d.as_object().is_none_or(|o| o.is_empty()) {
@@ -181,23 +212,23 @@ fn Overview() -> impl IntoView {
             .get(..10)
             .unwrap_or("")
             .to_string();
+        let nw_missing = nw.is_null();
+        let region = RwSignal::new(false);
         Some(view! {
             <section class="section">
-                <div class="section-head"><h3 class="section-title">"Overview"</h3><span class="t-sm muted">{format!("Ada Finance · {as_of}")}</span></div>
+                <div class="section-head"><h3 class="section-title">"Overview"</h3><span class="t-sm muted">{format!("Ada Finance · {}", real_date(&as_of))}</span></div>
                 {(!nw.is_null()).then(|| view! {
                     <div class="card">
-                        <div class="figures">
-                            <div class="figure"><b class="money" class:neg=nw["net"].as_i64().is_some_and(|n| n < 0)>{gbp(&nw["net"])}</b><span>"Net worth"</span></div>
-                            <div class="figure"><b class="money">{gbp(&nw["cash"])}</b><span>"Cash"</span></div>
-                            <div class="figure"><b class="money">{gbp(&nw["investments"])}</b><span>"Invested"</span></div>
-                        </div>
-                        {nw["liabilities"].as_i64().filter(|l| *l != 0).map(|_| view! { <p class="t-sm muted">{format!("Owed on cards: {}", gbp(&nw["liabilities"]))}</p> })}
+                        <div class="figure"><b class="money" class:neg=nw["net"].as_i64().is_some_and(|n| n < 0)>{gbp(&nw["net"])}</b><span>"Net worth"</span></div>
+                        <div class="section-head"><span>"Cash"</span><span class="mono money">{gbp(&nw["cash"])}</span></div>
+                        <div class="section-head"><span>"Invested"</span><span class="mono money">{gbp(&nw["investments"])}</span></div>
+                        {nw["liabilities"].as_i64().filter(|l| *l != 0).map(|_| view! { <div class="section-head"><span>"Owed on cards"</span><span class="mono money">{gbp(&nw["liabilities"])}</span></div> })}
                         {(nw["complete"] == false).then(|| view! { <p class="t-sm muted">"Some statements are missing, so this is incomplete."</p> })}
                     </div>
                 })}
                 {(!inv.is_null()).then(|| view! {
                     <div class="card">
-                        <div class="section-head"><h3 class="card-title">"Investments"</h3><span class="mono money">{gbp(&inv["total_latest_value"])}</span></div>
+                        <div class="section-head"><h3 class="card-title">"Investments"</h3><span class="mono money">{nw_missing.then(|| gbp(&inv["total_latest_value"]))}</span></div>
                         <div class="list">
                             {inv["accounts"].as_array().cloned().unwrap_or_default().into_iter().map(|a| {
                                 let stale = a["state"].as_str().is_some_and(|s| s != "ok" && s != "current");
@@ -205,7 +236,7 @@ fn Overview() -> impl IntoView {
                                     <div class="row">
                                         <span class="row-text">
                                             <span class="row-title">{a["name"].as_str().unwrap_or("Account").to_string()}</span>
-                                            <span class="row-sub" class:error-text=stale>{format!("as of {}{}", a["latest_as_of"].as_str().unwrap_or("?"), if stale { format!(" · {}", a["state"].as_str().unwrap_or("")) } else { String::new() })}</span>
+                                            <span class="row-sub" class:error-text=stale>{format!("as of {}{}", real_date(a["latest_as_of"].as_str().unwrap_or("?")), if stale { format!(" · {}", a["state"].as_str().unwrap_or("")) } else { String::new() })}</span>
                                         </span>
                                         <span class="money mono">{gbp(&a["latest_value"])}</span>
                                     </div>
@@ -217,9 +248,12 @@ fn Overview() -> impl IntoView {
                 })}
                 {(!alloc.is_null()).then(|| view! {
                     <Card title="Allocation">
-                        {share_rows(&alloc["asset_pct"])}
-                        <p class="t-sm muted">"By region"</p>
-                        {share_rows(&alloc["region_pct"])}
+                        <div class="chip-row" role="group" aria-label="Allocation by">
+                            <Chip label="Type".into() selected=Signal::derive(move || !region.get()) on_click=Callback::new(move |_| region.set(false))/>
+                            <Chip label="Region".into() selected=Signal::derive(move || region.get()) on_click=Callback::new(move |_| region.set(true))/>
+                        </div>
+                        <div class:hidden=move || region.get()>{share_rows(&alloc["asset_pct"])}</div>
+                        <div class:hidden=move || !region.get()>{share_rows(&alloc["region_pct"])}</div>
                     </Card>
                 })}
                 {(!isa.is_null()).then(|| {
@@ -264,6 +298,11 @@ fn MonthView(
                 .await
         }
     });
+    // Held here so changing month redraws the cards without fetching them again.
+    let overview = LocalResource::new(move || {
+        ctx.refresh.track();
+        async move { ipc::call0::<serde_json::Value>("finance_dashboard").await }
+    });
     let batches = LocalResource::new(move || {
         ctx.refresh.track();
         async move { ipc::call0::<Vec<ImportBatch>>("import_batches").await }
@@ -294,7 +333,6 @@ fn MonthView(
 
     view! {
         <div class="stack-lg">
-            <Overview/>
             {move||paired.get().then(||view!{
                 <div class="card money-sort">
                     <h3 class="card-title">"Payment categories"</h3>
@@ -318,7 +356,7 @@ fn MonthView(
             {move || match data.get() {
                 None => view! { <Loading rows=3/> }.into_any(),
                 Some(Err(e)) => view! { <ErrorState message=e on_retry=Callback::new(move |_| ctx.refresh.update(|n| *n += 1))/> }.into_any(),
-                Some(Ok(s)) => month_body(s, cats.get_value(), nav).into_any(),
+                Some(Ok(s)) => month_body(s, cats.get_value(), nav, overview).into_any(),
             }}
             <section class="section">
                 <div class="section-head">
@@ -409,7 +447,12 @@ fn FinanceServerCard(latest: Option<NaiveDate>) -> impl IntoView {
     }
 }
 
-fn month_body(s: MonthSummary, cats: Vec<Category>, nav: crate::nav::Nav) -> impl IntoView {
+fn month_body(
+    s: MonthSummary,
+    cats: Vec<Category>,
+    nav: crate::nav::Nav,
+    overview: LocalResource<Result<serde_json::Value, String>>,
+) -> impl IntoView {
     let c = s.currency.clone();
     let cat_name = move |id: &Option<String>| {
         id.as_ref()
@@ -463,12 +506,13 @@ fn month_body(s: MonthSummary, cats: Vec<Category>, nav: crate::nav::Nav) -> imp
             <section class="section">
                 <div class="section-head"><h3 class="section-title">"Spending"</h3><span class="mono money">{format_minor(s.total_out, &c)}</span></div>
                 <div class="card">
+                {budget_line(&s, &c)}
                 <div class="cat-list">
                     {s.by_category.iter().enumerate().map(|(i, ct)| {
                         let pct = (ct.total_minor as f64 / max_cat as f64 * 100.0).clamp(2.0, 100.0);
                         let budget = ct.budget_minor.map(|b| {
                             let used = if b > 0 { (ct.total_minor * 100 / b).min(999) } else { 100 };
-                            (format!("{used}% of {}", format_minor(b, &c)), used > 100)
+                            (format!("{used}% of {} budget used", format_minor(b, &c)), used > 100)
                         });
                         let over = budget.as_ref().is_some_and(|b| b.1);
                         view! {
@@ -490,6 +534,7 @@ fn month_body(s: MonthSummary, cats: Vec<Category>, nav: crate::nav::Nav) -> imp
                 <BarChart bars=bars label="Spending per day".into() key=peak/>
             </Card>
         })}
+        <Overview data=overview/>
         <section class="section">
             <h3 class="section-title">"Transactions"</h3>
             <div class="list">

@@ -178,7 +178,7 @@ input::placeholder, textarea::placeholder { color: var(--text-faint); }
 
 .toggle { display: flex; align-items: center; justify-content: space-between; min-height: var(--touch); gap: var(--sp-3); }
 .toggle input { position: absolute; opacity: 0; width: 1px; height: 1px; }
-.toggle-track { flex: none; width: 40px; height: 24px; border-radius: var(--r-full); background: var(--surface-3); position: relative; transition: background-color var(--dur-fast) var(--ease); }
+.toggle-track { flex: none; width: 40px; height: 24px; border-radius: var(--r-full); background: var(--surface-3); box-shadow: inset 0 0 0 1px var(--control-border); position: relative; transition: background-color var(--dur-fast) var(--ease); }
 .toggle-track::after { content: ""; position: absolute; top: 3px; left: 3px; width: 18px; height: 18px; border-radius: 50%; background: var(--text-muted); transition: transform var(--dur-fast) var(--ease), background-color var(--dur-fast) var(--ease); }
 .toggle input:checked + .toggle-track { background: var(--primary-bg); }
 .toggle input:checked + .toggle-track::after { transform: translateX(16px); background: var(--primary-fg); }
@@ -388,6 +388,7 @@ mark { background: var(--warn-soft); color: var(--text); border-radius: 3px; pad
 .cat-row { display: grid; grid-template-columns: 1fr auto; align-items: center; column-gap: var(--sp-2); row-gap: var(--sp-1); }
 .cat-row .cat-bar, .cat-row > .t-sm { grid-column: 1 / -1; }
 .cat-bar { width: 100%; height: 4px; display: block; }
+.share-head { margin: var(--sp-4) 0 var(--sp-2); }
 .cat-track { fill: var(--surface-2); }
 .amount-display { font-family: var(--font-mono); font-size: 40px; line-height: 48px; font-weight: 500; text-align: center; padding: var(--sp-3) 0; color: var(--text); }
 .amount-display.in { color: var(--success); }
@@ -472,7 +473,7 @@ button.card:active { background: var(--surface-2); }
 .num:focus { outline: none; border-color: var(--border-strong); }
 /* Check: 44px target; habits and sets show a 22px box, to-dos an 18px one. Done = off-white fill. */
 .check { position: relative; width: var(--touch); height: var(--touch); min-height: var(--touch); flex: none; display: inline-grid; place-items: center; margin: 0; padding: 0; border: 0; background: transparent; color: var(--text-muted); }
-.check::before { content: ""; position: absolute; left: 50%; top: 50%; width: 22px; height: 22px; margin: -11px 0 0 -11px; border-radius: var(--r-sm); border: 1.5px solid var(--border-strong); box-sizing: border-box; transition: background-color var(--dur-fast) var(--ease), border-color var(--dur-fast) var(--ease), transform var(--dur-fast) var(--ease); }
+.check::before { content: ""; position: absolute; left: 50%; top: 50%; width: 22px; height: 22px; margin: -11px 0 0 -11px; border-radius: var(--r-sm); border: 1.5px solid var(--control-border); box-sizing: border-box; transition: background-color var(--dur-fast) var(--ease), border-color var(--dur-fast) var(--ease), transform var(--dur-fast) var(--ease); }
 .check svg { position: relative; width: 14px; height: 14px; }
 .check:not(.on):not(.partial) svg { opacity: 0; }
 .check.on::before { background: var(--primary-bg); border-color: var(--primary-bg); }
@@ -570,17 +571,35 @@ button.num-row { width: 100%; border: 0; background: transparent; color: inherit
 .card .gday-hour span { background: var(--surface-1); }
 
 /* Ember motion, only while the system allows it. */
-.robin { width:100%;height:100%;overflow:visible;display:block }
-.robin g,.robin path { transform-box:fill-box;transform-origin:center }
-.robin .bird { transform-origin:50% 95% }
-.robin .wing,.robin .bill { transform-origin:85% 40% }
-.robin .bill { transform-origin:0 0 }
-.robin .spark { opacity:0 }
-.robin:is(.Saving,.Remembering,.Happy,.Alert,.Thinking) .spark {opacity:1}
-.robin.Offline .eye,.robin.Error .eye {transform:scaleY(0)}
-.robin:is(.Offline,.Error) {filter:saturate(.48)}
-.robin.Offline .head {transform:translateY(6px) rotate(12deg)}
-.robin.Asking .head {transform:rotate(-15deg)}
+/* Wren, the folded-paper crane. The poses below are also the reduced-motion stills. */
+.crane { width:100%;height:100%;overflow:visible;display:block }
+.crane g { transform-box:view-box }
+.crane .bird { transform-origin:51px 88px }
+.crane .neck { transform-origin:45px 72px }
+.crane .head { transform-origin:15px 17px }
+.crane .tail { transform-origin:60px 70px }
+.crane .wing-front { transform-origin:51px 70px }
+.crane .wing-back { transform-origin:60px 66px }
+.crane.Offline { filter:grayscale(.8); opacity:.6 }
+.crane.Offline .neck { transform:rotate(-24deg) }
+.crane.Offline .wing-front { transform:scaleY(.45) }
+.crane.Offline .wing-back { transform:scaleY(.45) }
+.crane.Error .bird { transform:rotate(14deg) }
+.crane.Error .wing-front { transform:rotate(22deg) scaleY(.7) }
+.crane.Error .head { transform:rotate(-30deg) }
+.crane.Thinking .neck { transform:rotate(9deg) }
+.crane.Talking .head { transform:rotate(-24deg) }
+.crane.Happy .wing-front { transform:scaleY(1.14) }
+.crane.Happy .wing-back { transform:rotate(16deg) }
+.crane.Reading .neck { transform:rotate(-20deg) }
+.crane.Remembering .wing-back { transform:rotate(-26deg) }
+.crane.Saving .wing-front { transform:scaleY(.62) }
+.crane.Searching .bird { transform:scaleX(-1) }
+.crane.Listening .neck { transform:rotate(12deg) }
+.crane.Listening .tail { transform:rotate(-10deg) }
+.crane.Asking .bird { transform:rotate(-12deg) }
+.crane.Alert .tail { transform:rotate(-20deg) }
+.crane.Alert .wing-back { transform:rotate(22deg) }
 .retry-sync {display:flex;align-items:center;justify-content:space-between;font-size:var(--fs-sm);min-height:44px;background:var(--surface-1);border:1px solid var(--border);border-radius:var(--r-lg);padding:0 16px;color:var(--text-muted)}
 .retry-sync b {color:var(--accent-text);flex:none}
 .retry-sync {gap:var(--sp-3);text-align:left;padding-block:10px}
@@ -595,32 +614,38 @@ button.num-row { width: 100%; border: 0; background: transparent; color: inherit
 .dashboard .section-head {align-items:center}
 .dashboard .replies {flex-wrap:wrap}
 @media (prefers-reduced-motion:no-preference) {
- .robin .bird {animation:breathe 3s ease-in-out infinite}
- .robin:not(.Offline,.Error) .eye {animation:blink 4.3s infinite}
- .robin:is(.Listening,.Thinking,.Asking) .head {animation:listen 1.8s ease-in-out infinite alternate}
- .robin:is(.Reading,.Searching) .head {animation:read-data 1.3s ease-in-out infinite}
- .robin.Talking .bill {animation:chirp .22s ease-in-out infinite alternate}
- .robin.Talking .head {animation:breathe .55s ease-in-out infinite}
- .robin:is(.Happy,.Alert) .bird {animation:hop .65s ease-in-out 3}
- .robin:is(.Happy,.Saving,.Searching,.Listening) .wing {animation:flutter .65s ease-in-out infinite alternate}
- .robin:is(.Thinking,.Alert,.Happy) .spark {animation:glow 1.4s ease-in-out infinite}
- .robin:is(.Saving,.Remembering) .spark {animation:recall 1.25s infinite}
- .robin.Saving .spark {animation-direction:reverse}
- .robin .tail {animation:tail 3.2s ease-in-out infinite;transform-origin:right bottom}
+ .crane .wing-front,.crane .wing-back,.crane .neck,.crane .head,.crane .tail,.crane .bird {animation-timing-function:var(--ease);animation-iteration-count:infinite}
+ .crane.Idle .tail {animation-name:wr-flick;animation-duration:4s}
+ .crane.Thinking .neck {animation-name:wr-tilt;animation-duration:2.4s}
+ .crane.Talking .head {animation-name:wr-bill;animation-duration:.45s}
+ .crane.Happy .wing-front {animation-name:wr-lift;animation-duration:.8s;animation-iteration-count:3}
+ .crane.Happy .wing-back {animation-name:wr-lift-back;animation-duration:.8s;animation-iteration-count:3}
+ .crane.Reading .neck {animation-name:wr-scan;animation-duration:1.8s}
+ .crane.Remembering .wing-back {animation-name:wr-recall;animation-duration:2.2s}
+ .crane.Saving :is(.wing-front,.wing-back) {animation-name:wr-fold;animation-duration:1.4s}
+ .crane.Searching .bird {animation-name:wr-turn;animation-duration:2s}
+ .crane.Listening .tail {animation-name:wr-tick;animation-duration:1.1s}
+ .crane.Asking .head {animation-name:wr-nod;animation-duration:1.8s}
+ .crane.Alert :is(.wing-back,.tail) {animation-name:wr-snap;animation-duration:.6s}
+ .crane.Error .bird {animation-name:wr-shake;animation-duration:.5s;animation-iteration-count:2}
+ @keyframes wr-flick {0%,86%,94%,100%{transform:none}90%{transform:rotate(-14deg)}}
+ @keyframes wr-tilt {0%,40%{transform:rotate(10deg)}50%,90%{transform:rotate(-8deg)}100%{transform:rotate(10deg)}}
+ @keyframes wr-bill {0%,30%,100%{transform:none}55%,75%{transform:rotate(-28deg)}}
+ @keyframes wr-lift {0%,100%{transform:none}35%,60%{transform:scaleY(1.2)}}
+ @keyframes wr-lift-back {0%,100%{transform:none}35%,60%{transform:rotate(22deg)}}
+ @keyframes wr-scan {0%,25%{transform:rotate(-24deg)}35%,55%{transform:rotate(-16deg)}65%,85%{transform:rotate(-8deg)}100%{transform:rotate(-24deg)}}
+ @keyframes wr-recall {0%,15%,100%{transform:none}45%,75%{transform:rotate(-34deg)}}
+ @keyframes wr-fold {0%,20%,100%{transform:none}45%,70%{transform:scaleY(.5)}}
+ @keyframes wr-turn {0%,40%,100%{transform:none}50%,90%{transform:scaleX(-1)}}
+ @keyframes wr-tick {0%,60%,100%{transform:rotate(-10deg)}70%,85%{transform:rotate(-2deg)}}
+ @keyframes wr-nod {0%,55%,75%,100%{transform:none}65%,85%{transform:rotate(-22deg)}}
+ @keyframes wr-snap {0%,100%{transform:none}40%,60%{transform:rotate(-22deg)}}
+ @keyframes wr-shake {25%{transform:rotate(9deg)}75%{transform:rotate(19deg)}}
  .dashboard,.training,.muscle-report {animation:arrive 250ms cubic-bezier(.2,.8,.2,1)}
  .retry-sync,.row,.ask-wren {transition:transform 150ms ease-out,background-color 150ms ease-out}
  .retry-sync:active,.row:active,.ask-wren:active {transform:scale(.982)}
  @keyframes arrive {from {opacity:0;transform:translateY(7px)}}
- @keyframes breathe {50%{transform:translateY(-2px) scale(1.015)}}
- @keyframes blink {0%,90%,96%,100%{transform:scaleY(1)}93%{transform:scaleY(.04)}}
- @keyframes listen {from{transform:rotate(5deg)}to{transform:rotate(-15deg) translateY(-2px)}}
- @keyframes read-data {0%,100%{transform:rotate(12deg)}50%{transform:translate(3px,5px) rotate(22deg)}}
- @keyframes chirp {to{transform:rotate(28deg)}}
- @keyframes hop {50%{transform:translateY(-9px) rotate(-6deg)}}
- @keyframes flutter {to{transform:rotate(20deg)}}
- @keyframes glow {50%{transform:scale(.55);opacity:.5}}
  @keyframes recall {from{transform:translate(-12px,15px) scale(.25);opacity:.1}to{transform:translateY(-3px);opacity:1}}
- @keyframes tail {40%,70%{transform:rotate(0)}55%{transform:rotate(13deg)}}
 }
 
 .anatomy {display:flex;justify-content:space-evenly;gap:12px;margin:12px 0}
@@ -723,3 +748,49 @@ button.gday-hour:active {background:var(--accent-soft)}
  .week-rail strong,.health-connect,.recent-session {transition:background-color .17s ease-out,transform .13s ease-out}
  .week-rail button:active strong,.recent-session:active,.health-connect:active {transform:scale(.97)}
 }
+
+/* Today: Wren in one line. */
+.wren-line { display: flex; align-items: center; gap: var(--sp-3); width: 100%; min-height: var(--row-2); padding: var(--sp-2) var(--sp-3); border: 1px solid var(--border); border-radius: var(--r-lg); background: var(--surface-1); color: var(--text); text-align: left; }
+.wren-line-text { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: var(--fs-sm); }
+.wren-line-ask { color: var(--accent-text); font-size: var(--fs-sm); }
+
+/* Workouts: the week at a glance. */
+.week-strip { display: grid; grid-template-columns: repeat(7, 1fr); gap: var(--sp-1); margin: var(--sp-3) 0; }
+.week-day { display: grid; place-items: center; min-height: 36px; border-radius: var(--r-sm); border: 1.5px solid var(--border); font: var(--fs-sm) var(--font-mono); color: var(--text-muted); }
+.week-day.planned { border-color: var(--accent); color: var(--text); }
+.week-day.done { border-color: var(--accent); background: var(--accent); color: #141415; }
+.week-day.today { outline: 2px solid var(--control-border); outline-offset: 2px; }
+.training .btn { width: 100%; margin-top: var(--sp-3); }
+
+/* Notes and Calendar controls. */
+.search-row { display: flex; gap: var(--sp-2); align-items: center; }
+.search-row .search { flex: 1; min-width: 0; }
+.sort-pick { min-height: var(--touch); padding: 0 var(--sp-2); border: 1px solid var(--border); border-radius: var(--r-md); background: var(--surface-1); color: var(--text); font: inherit; font-size: var(--fs-sm); }
+.gday-free { margin-left: var(--sp-3); font-size: var(--fs-sm); color: var(--text-faint); }
+.hidden { display: none; }
+/* Show whole weeks only: no half column at the left edge. */
+.hm-scroll { width: round(down, 100%, 18px); margin-left: auto; }
+/* The free-time note sits in the event column, clear of the hour label. */
+.gday-hour .gday-free { left: calc(var(--gutter) + var(--sp-2)); top: 50%; transform: translateY(-50%); margin: 0; font-size: var(--fs-sm); background: transparent; }
+.gday-hour:first-child .gday-free { top: 50%; }
+/* A +1 button shows its plus before anything is logged. */
+.check.add:not(.on):not(.partial) svg { opacity: 1; }
+/* With large text the view picker and Sync drop to a second line rather than leave the screen. */
+.gday-head { flex-wrap: wrap; justify-content: flex-end; }
+.gday-head .gday-date { flex: 1 0 8rem; }
+
+/* ---- bottom bar ---- */
+.bottom-bar {
+  position: fixed; left: 0; right: 0; bottom: 0; z-index: 3; display: grid; grid-template-columns: repeat(5, 1fr);
+  background: var(--sidebar); border-top: 1px solid var(--border);
+}
+.bottom-bar button {
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; min-width: 0; min-height: 56px; padding: var(--sp-1) 0;
+  border: 0; background: transparent; color: var(--text-faint); font-size: 0.75rem;
+}
+.bottom-bar button.active { color: var(--accent-text); }
+.bottom-bar svg { width: var(--icon); height: var(--icon); }
+body:has(.bottom-bar) .content { padding-bottom: calc(56px + var(--sp-6)); }
+body:has(.bottom-bar) .toast { bottom: calc(56px + var(--sp-3)); }
+/* With the keyboard up (or a phone on its side) there is no height to spare; the menu button still works. */
+@media (max-height: 600px) { .bottom-bar { display: none; } body:has(.bottom-bar) .content { padding-bottom: var(--sp-6); } body:has(.bottom-bar) .toast { bottom: var(--sp-3); } }

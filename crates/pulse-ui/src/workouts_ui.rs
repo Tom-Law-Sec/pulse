@@ -349,35 +349,7 @@ pub fn WorkoutsScreen() -> impl IntoView {
     });
     view! {
         <div class="stack-lg">
-            {move || history.get().and_then(Result::ok).map(|h|{
-                let start=Local::now().date_naive()-chrono::Duration::days(6);
-                let sessions:Vec<_>=h.iter().filter(|w| w.local_date>=start && w.local_date<=Local::now().date_naive() && w.merged_into.is_none() && w.ended_at.is_some()).collect();
-                let sets:u32=sessions.iter().map(|w|w.sets_done).sum();
-                let load=display_load(sessions.iter().map(|w|w.volume_kg).sum());
-                view!{
-                    <section class="card training"><h2>"Last 7 days"</h2>
-                    <div class="hm-stats">
-                      <div class="figure"><b>{sessions.len()}</b><span>{if sessions.len()==1 {"Session"}else{"Sessions"}}</span></div>
-                      <div class="figure"><b>{sets}</b><span>"Sets"</span></div>
-                      <div class="figure"><b>{load}</b><span>"kg lifted"</span></div>
-                    </div></section>
-                }
-            })}
-            <div class="list">
-                {move ||chat.paired().then(||view!{
-                    <ListRow title="Plan with Wren".into() subtitle="Set goals, training days and equipment".into() icon=icondata::LuSparkles chevron=true
-                        on_click=Callback::new(move |_|{
-                            chat.send("Help me build a workout programme. Ask about my goals, constraints, equipment and schedule first. Check my workout history and use exercises from my library. Give me a plan I can preview in Pulse, formatted like Day A – Upper followed by numbered exercises such as 1. Bench press 3x5. Do not schedule anything without asking.".into(),||());
-                            nav.tab(Screen::Chat);
-                        })/>
-                })}
-                <ListRow title="Paste a program".into() subtitle="From a coach, an app or an AI chat".into() icon=icondata::LuClipboardPaste chevron=true
-                    on_click=Callback::new(move |_| nav.push(Screen::ProgramPaste))/>
-                <ListRow title="Exercise library".into() subtitle="Search, filter, add your own".into() icon=icondata::LuBookOpen chevron=true
-                    on_click=Callback::new(move |_| nav.push(Screen::Exercises(None)))/>
-                <ListRow title="Watch & imports".into() subtitle="Samsung Health · Garmin Connect · Bluetooth".into() icon=icondata::LuWatch chevron=true
-                    on_click=Callback::new(move |_| nav.push(Screen::GbImport))/>
-            </div>
+            <ThisWeek/>
             <section class="section">
                 <h3 class="section-title">"Programs"</h3>
                 {move || match programs.get() {
@@ -412,7 +384,141 @@ pub fn WorkoutsScreen() -> impl IntoView {
                     }.into_any(),
                 }}
             </section>
+            <div class="list">
+                {move ||chat.paired().then(||view!{
+                    <ListRow title="Plan with Wren".into() subtitle="Set goals, training days and equipment".into() icon=icondata::LuSparkles chevron=true
+                        on_click=Callback::new(move |_|{
+                            chat.send("Help me build a workout programme. Ask about my goals, constraints, equipment and schedule first. Check my workout history and use exercises from my library. Give me a plan I can preview in Pulse, formatted like Day A – Upper followed by numbered exercises such as 1. Bench press 3x5. Do not schedule anything without asking.".into(),||());
+                            nav.tab(Screen::Chat);
+                        })/>
+                })}
+                <ListRow title="Paste a program".into() subtitle="From a coach, an app or an AI chat".into() icon=icondata::LuClipboardPaste chevron=true
+                    on_click=Callback::new(move |_| nav.push(Screen::ProgramPaste))/>
+                <ListRow title="Exercise library".into() subtitle="Search, filter, add your own".into() icon=icondata::LuBookOpen chevron=true
+                    on_click=Callback::new(move |_| nav.push(Screen::Exercises(None)))/>
+                <ListRow title="Watch & imports".into() subtitle="Samsung Health · Garmin Connect · Bluetooth".into() icon=icondata::LuWatch chevron=true
+                    on_click=Callback::new(move |_| nav.push(Screen::GbImport))/>
+            </div>
         </div>
+    }
+}
+
+/// Today's session with Start or Resume (or when the next one is), then this week at a glance.
+#[component]
+fn ThisWeek() -> impl IntoView {
+    let ctx = use_ctx();
+    let nav = use_nav();
+    let data = LocalResource::new(move || {
+        ctx.refresh.track();
+        async move {
+            let today = Local::now().date_naive();
+            let monday = today.week(chrono::Weekday::Mon).first_day();
+            // This week for the strip, and a week ahead for "next session".
+            let mut days = Vec::new();
+            let mut d = monday;
+            while d <= today + chrono::Duration::days(7) {
+                let h = ipc::call::<_, HealthDay>("health_day", &json!({ "date": d })).await?;
+                days.push((d, h.sessions));
+                d += chrono::Duration::days(1);
+            }
+            let history = ipc::call0::<Vec<WorkoutSummary>>("workout_history").await?;
+            Ok::<_, String>((today, monday, days, history))
+        }
+    });
+    move || {
+        let (today, monday, days, history) = match data.get() {
+            None => return view! { <Loading rows=2/> }.into_any(),
+            Some(Err(e)) => return view! { <ErrorState message=e/> }.into_any(),
+            Some(Ok(v)) => v,
+        };
+        let live = |s: &&ScheduledSession| s.status != SessionStatus::Skipped;
+        let on = |d: chrono::NaiveDate| {
+            days.iter().find(|x| x.0 == d).map_or(Vec::new(), |x| {
+                x.1.iter().filter(live).cloned().collect::<Vec<_>>()
+            })
+        };
+        let done_on = |d: chrono::NaiveDate| {
+            history
+                .iter()
+                .any(|w| w.local_date == d && w.merged_into.is_none() && w.ended_at.is_some())
+        };
+        let todays = on(today);
+        let open = todays
+            .iter()
+            .find(|s| s.status != SessionStatus::Done)
+            .cloned();
+        let card = if let Some(s) = open {
+            let label = if s.status == SessionStatus::InProgress {
+                "Resume workout"
+            } else {
+                "Start workout"
+            };
+            let last = history
+                .iter()
+                .find(|w| w.title == s.day_name && w.ended_at.is_some())
+                .map(|w| format!("Last time: {}", summary_line(w)));
+            let (title, sub) = (s.day_name.clone(), format!("Today, {}", s.program_name));
+            view! {
+                <p class="muted t-sm">{sub}</p>
+                <h2>{title}</h2>
+                {last.map(|t| view! { <p class="muted t-sm">{t}</p> })}
+                <Button on_click=Callback::new(move |_| start_session(s.clone(), ctx, nav))>{label}</Button>
+            }
+            .into_any()
+        } else {
+            let next = days.iter().filter(|x| x.0 > today).find_map(|x| {
+                x.1.iter()
+                    .find(live)
+                    .map(|s| format!("Next: {} on {}", s.day_name, x.0.format("%a %-d %b")))
+            });
+            let title = if !todays.is_empty() {
+                "Done for today"
+            } else if next.is_some() {
+                "Rest day"
+            } else {
+                "Nothing scheduled"
+            };
+            view! {
+                <h2>{title}</h2>
+                <p class="muted t-sm">{next.unwrap_or_else(|| "Give a programme training days to see them here.".to_string())}</p>
+            }
+            .into_any()
+        };
+        let (mut planned, mut done) = (0, 0);
+        let strip = (0..7)
+            .map(|i| {
+                let d = monday + chrono::Duration::days(i);
+                let sessions = on(d);
+                let did = done_on(d) || sessions.iter().any(|s| s.status == SessionStatus::Done);
+                planned += usize::from(did || !sessions.is_empty());
+                done += usize::from(did);
+                let state = if did { "done" } else if !sessions.is_empty() { "planned" } else { "open" };
+                let label = format!("{}: {}", d.format("%A"), if did { "done" } else if state == "planned" { "planned" } else { "nothing planned" });
+                let letter = d.format("%a").to_string()[..1].to_string();
+                view! { <span class=format!("week-day {state}") class:today=d == today role="img" aria-label=label>{letter}</span> }
+            })
+            .collect_view();
+        let start = today - chrono::Duration::days(6);
+        let recent: Vec<_> = history
+            .iter()
+            .filter(|w| {
+                w.local_date >= start
+                    && w.local_date <= today
+                    && w.merged_into.is_none()
+                    && w.ended_at.is_some()
+            })
+            .collect();
+        let sets: u32 = recent.iter().map(|w| w.sets_done).sum();
+        let load = display_load(recent.iter().map(|w| w.volume_kg).sum());
+        view! {
+            <section class="card training">{card}</section>
+            <section class="card">
+                <div class="section-head"><h3 class="card-title">"This week"</h3><span class="mono">{(planned > 0).then(|| format!("{done} of {planned} done"))}</span></div>
+                <div class="week-strip">{strip}</div>
+                <p class="muted t-sm">{format!("{sets} sets, {load} kg lifted in the last 7 days")}</p>
+            </section>
+        }
+        .into_any()
     }
 }
 
