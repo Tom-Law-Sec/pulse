@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.15
+
+- News headlines come from several sites per topic, not mainly the BBC.
+
 ## 0.1.14
 
 - New bottom bar: Today, Habits, Train, Money and More.

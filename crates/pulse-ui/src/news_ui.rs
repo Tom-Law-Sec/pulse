@@ -90,7 +90,7 @@ pub fn News() -> impl IntoView {
                 view! {
                     <Card title="What are you interested in?">
                         <div class="stack">
-                            <p class="muted t-sm">"Your phone reads headlines from BBC, Ars Technica and Eurogamer for the topics you pick."</p>
+                            <p class="muted t-sm">"Your phone reads headlines from several news sites for the topics you pick."</p>
                             <div class="chips" role="group" aria-label="News topics">
                                 {TOPICS.iter().map(|(k, label)| {
                                     let k: &'static str = k;

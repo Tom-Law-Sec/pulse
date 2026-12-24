@@ -6,62 +6,117 @@ use pulse_types::NewsItem;
 use quick_xml::events::Event;
 use std::time::Duration;
 
-/// (key, label, feed, hosts its links may point to)
-pub const TOPICS: [(&str, &str, &str, &[&str]); 9] = [
+/// A feed and the hosts its links may point to.
+type Feed = (&'static str, &'static [&'static str]);
+
+/// (key, label, feeds)
+pub const TOPICS: [(&str, &str, &[Feed]); 9] = [
     (
         "world",
         "World",
-        "https://feeds.bbci.co.uk/news/world/rss.xml",
-        BBC,
+        &[
+            ("https://feeds.bbci.co.uk/news/world/rss.xml", BBC),
+            ("https://www.theguardian.com/world/rss", GUARDIAN),
+            ("https://feeds.npr.org/1004/rss.xml", &["npr.org"]),
+        ],
     ),
-    ("uk", "UK", "https://feeds.bbci.co.uk/news/uk/rss.xml", BBC),
+    (
+        "uk",
+        "UK",
+        &[
+            ("https://feeds.bbci.co.uk/news/uk/rss.xml", BBC),
+            ("https://www.theguardian.com/uk-news/rss", GUARDIAN),
+            ("https://feeds.skynews.com/feeds/rss/uk.xml", SKY),
+        ],
+    ),
     (
         "tech",
         "Technology",
-        "https://feeds.bbci.co.uk/news/technology/rss.xml",
-        BBC,
+        &[
+            ("https://feeds.bbci.co.uk/news/technology/rss.xml", BBC),
+            ("https://www.theguardian.com/uk/technology/rss", GUARDIAN),
+            ("https://feeds.skynews.com/feeds/rss/technology.xml", SKY),
+        ],
     ),
     (
         "science",
         "Science",
-        "https://feeds.bbci.co.uk/news/science_and_environment/rss.xml",
-        BBC,
+        &[
+            (
+                "https://feeds.bbci.co.uk/news/science_and_environment/rss.xml",
+                BBC,
+            ),
+            ("https://www.theguardian.com/science/rss", GUARDIAN),
+            (
+                "https://www.sciencedaily.com/rss/top/science.xml",
+                &["sciencedaily.com"],
+            ),
+        ],
     ),
     (
         "business",
         "Business",
-        "https://feeds.bbci.co.uk/news/business/rss.xml",
-        BBC,
+        &[
+            ("https://feeds.bbci.co.uk/news/business/rss.xml", BBC),
+            ("https://www.theguardian.com/uk/business/rss", GUARDIAN),
+            ("https://feeds.skynews.com/feeds/rss/business.xml", SKY),
+        ],
     ),
     (
         "health",
         "Health",
-        "https://feeds.bbci.co.uk/news/health/rss.xml",
-        BBC,
+        &[
+            ("https://feeds.bbci.co.uk/news/health/rss.xml", BBC),
+            ("https://www.theguardian.com/society/health/rss", GUARDIAN),
+            ("https://feeds.npr.org/1128/rss.xml", &["npr.org"]),
+        ],
     ),
     (
         "sport",
         "Sport",
-        "https://feeds.bbci.co.uk/sport/rss.xml",
-        BBC,
+        &[
+            ("https://feeds.bbci.co.uk/sport/rss.xml", BBC),
+            ("https://www.theguardian.com/uk/sport/rss", GUARDIAN),
+            ("https://www.skysports.com/rss/12040", &["skysports.com"]),
+        ],
     ),
     (
         "security",
         "Cyber security",
-        "https://arstechnica.com/security/feed/",
-        &["arstechnica.com"],
+        &[
+            (
+                "https://arstechnica.com/security/feed/",
+                &["arstechnica.com"],
+            ),
+            (
+                "https://www.bleepingcomputer.com/feed/",
+                &["bleepingcomputer.com"],
+            ),
+            (
+                "https://api.theregister.com/api/v1/article?orderBy=published&site_id=2&remapper=rss&query=tag:security",
+                &["theregister.com"],
+            ),
+        ],
     ),
     (
         "gaming",
         "Gaming",
-        "https://www.eurogamer.net/feed",
-        &["eurogamer.net"],
+        &[
+            ("https://www.eurogamer.net/feed", &["eurogamer.net"]),
+            (
+                "https://www.rockpapershotgun.com/feed",
+                &["rockpapershotgun.com"],
+            ),
+        ],
     ),
 ];
 const BBC: &[&str] = &["bbc.co.uk", "bbc.com"];
+const GUARDIAN: &[&str] = &["theguardian.com"];
+const SKY: &[&str] = &["news.sky.com"];
 /// Chosen topics, comma separated, in the phone's local state.
 pub const TOPICS_KEY: &str = "news.topics";
 const MAX_BODY: usize = 2 * 1024 * 1024;
+/// Headlines per topic, shared between its feeds so one busy source can't fill the list.
 const PER_TOPIC: usize = 6;
 
 /// Known keys only, in the list's order.
@@ -101,11 +156,11 @@ fn entity(name: &str) -> Option<char> {
 }
 
 /// The first few `<item>`s of one feed. Anything malformed ends the reading there.
-fn parse(topic: &str, hosts: &[&str], body: &str) -> Vec<NewsItem> {
+fn parse(topic: &str, hosts: &[&str], max: usize, body: &str) -> Vec<NewsItem> {
     let mut r = quick_xml::Reader::from_str(body);
     let (mut out, mut in_item, mut tag) = (Vec::new(), false, String::new());
     let [mut title, mut link, mut date] = [const { String::new() }; 3];
-    while out.len() < PER_TOPIC {
+    while out.len() < max {
         let text = match r.read_event() {
             Ok(Event::Start(e)) => {
                 tag = e.name().as_ref().to_string();
@@ -186,13 +241,21 @@ pub async fn fetch(keys: &[String]) -> Result<Vec<NewsItem>, String> {
         .build()
         .map_err(|_| "Couldn't start the news reader.")?;
     let chosen = known(keys);
+    // All at once: one slow site must not hold up the rest.
+    let mut tasks = Vec::new();
+    for (key, _, feeds) in TOPICS.iter().filter(|t| chosen.iter().any(|k| k == t.0)) {
+        for &(url, hosts) in *feeds {
+            let (client, max) = (client.clone(), PER_TOPIC.div_ceil(feeds.len()));
+            tasks.push(tokio::spawn(async move {
+                Some(parse(key, hosts, max, &get(&client, url).await?))
+            }));
+        }
+    }
     let mut out: Vec<NewsItem> = Vec::new();
-    for (key, _, url, hosts) in TOPICS.iter().filter(|t| chosen.iter().any(|k| k == t.0)) {
-        if let Some(body) = get(&client, url).await {
-            for item in parse(key, hosts, &body) {
-                if !out.iter().any(|o| o.link == item.link) {
-                    out.push(item);
-                }
+    for task in tasks {
+        for item in task.await.ok().flatten().unwrap_or_default() {
+            if !out.iter().any(|o| o.link == item.link) {
+                out.push(item);
             }
         }
     }
@@ -207,6 +270,23 @@ pub async fn fetch(keys: &[String]) -> Result<Vec<NewsItem>, String> {
 mod tests {
     use super::*;
 
+    /// Run by hand (`--ignored`): every listed feed still answers with usable headlines.
+    #[tokio::test]
+    #[ignore = "needs the network"]
+    async fn every_feed_has_headlines() {
+        let client = reqwest::Client::builder()
+            .user_agent("Pulse")
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .unwrap();
+        for (key, _, feeds) in TOPICS {
+            for &(url, hosts) in feeds {
+                let body = get(&client, url).await.unwrap_or_default();
+                assert!(!parse(key, hosts, 6, &body).is_empty(), "{url}");
+            }
+        }
+    }
+
     #[test]
     fn reads_items_and_keeps_only_the_feeds_own_links() {
         let xml = r#"<rss><channel><title>Feed</title><link>https://bbc.co.uk</link>
@@ -217,7 +297,7 @@ mod tests {
           <item><title>Not https</title><link>http://www.bbc.co.uk/x</link></item>
           <item><title>Script</title><link>javascript:alert(1)</link></item>
         </channel></rss>"#;
-        let got = parse("uk", BBC, xml);
+        let got = parse("uk", BBC, 6, xml);
         assert_eq!(
             got.iter().map(|i| i.title.as_str()).collect::<Vec<_>>(),
             ["Tea & biscuits", "Fish & chips \u{2014} now"]
@@ -226,7 +306,7 @@ mod tests {
             got[0].published.as_deref(),
             Some("2026-12-24T07:00:00+00:00")
         );
-        assert!(parse("uk", BBC, "<rss><item><title>cut").is_empty());
+        assert!(parse("uk", BBC, 6, "<rss><item><title>cut").is_empty());
         assert_eq!(
             known(&["sport".into(), "nope".into(), "uk".into()]),
             ["uk", "sport"]
