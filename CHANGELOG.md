@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.1.16
+
+Security and reliability patch for Android and the optional self-hosted hub.
+
+- Updated ammonia to 4.2.7 for [RUSTSEC-2026-0716](https://rustsec.org/advisories/RUSTSEC-2026-0716.html). Notes and Wren use it to sanitize rendered text.
+- Protected Wren notification actions while the phone is locked and cleared stale notifications when disconnecting a hub.
+- Limited response sizes, kept sensitive details out of diagnostics and tightened validation of local service addresses.
+- Made interrupted sync safer and fixed offline notes after repeated tag merges.
+- Improved News loading and link validation and replaced an unavailable feed.
+
+Self-hosters should also update pulse-hub to 0.1.16 for the server-side fixes.
+
 ## 0.1.15
 
 - News headlines come from several sites per topic, not mainly the BBC.
