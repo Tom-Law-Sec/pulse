@@ -37,7 +37,8 @@ pub enum Screen {
     /// Workouts hub: programs, history, library, import.
     Workouts,
     ProgramPaste,
-    ProgrammeImport,
+    /// Optional paired chat attachment id and display name. No file contents in history.
+    ProgrammeImport(Option<(String, String)>),
     Program(String),
     /// Session logger / finished workout.
     Workout(String),

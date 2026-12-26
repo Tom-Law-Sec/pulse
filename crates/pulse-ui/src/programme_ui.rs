@@ -1,5 +1,5 @@
-//! Programme files stay in the native process. The UI only receives a selection
-//! handle and the validated preview, and never reconstructs an import from text.
+//! Every route goes through the same bounded native selection, preview and confirmation.
+//! The WebView forwards the file bytes without decoding or rewriting the JSON.
 use crate::components::{Banner, Button, Tone, Variant};
 use crate::habits_ui::{Toast, use_ctx};
 use crate::ipc;
@@ -41,12 +41,36 @@ fn cancel(selection: u32) {
     });
 }
 
+enum Pick {
+    File(web_sys::File),
+    System,
+    Chat(String, String),
+    Recheck,
+}
+
+type Picked = (u32, usize);
+
+async fn from_web(file: web_sys::File) -> Result<Picked, String> {
+    if file.size() > 2_097_152.0 {
+        return Err("Choose a programme JSON file up to 2 MiB.".into());
+    }
+    let url = crate::chat::data_url(&file)
+        .await
+        .ok_or("Couldn’t read this file. Try the system picker or save a copy to Downloads.")?;
+    let (_, data) = url
+        .split_once(',')
+        .ok_or("Couldn’t read the file. Try the system picker.")?;
+    ipc::call("program_file_input", &json!({ "data": data })).await
+}
+
 #[component]
-pub fn ProgrammeImportScreen() -> impl IntoView {
+pub fn ProgrammeImportScreen(source: Option<(String, String)>) -> impl IntoView {
     let ctx = use_ctx();
     let nav = use_nav();
     let start = RwSignal::new(next_saturday(Local::now().date_naive()).to_string());
     let selection = RwSignal::new(None::<u32>);
+    let label = RwSignal::new(None::<String>);
+    let input = NodeRef::<leptos::html::Input>::new();
     let preview = RwSignal::new(None::<ProgrammePreview>);
     let error = RwSignal::new(None::<String>);
     let busy = RwSignal::new(false);
@@ -55,7 +79,7 @@ pub fn ProgrammeImportScreen() -> impl IntoView {
             cancel(id);
         }
     });
-    let read = move |pick: bool| {
+    let read = move |pick: Pick| {
         if busy.get_untracked() {
             return;
         }
@@ -66,26 +90,47 @@ pub fn ProgrammeImportScreen() -> impl IntoView {
         error.set(None);
         let current = selection.get_untracked();
         spawn_local(async move {
-            let choice = if pick {
-                ipc::call0::<Option<u32>>("program_file_pick").await
-            } else {
-                Ok(current)
+            let (choice, name) = match pick {
+                Pick::File(file) => {
+                    let name = file.name();
+                    (from_web(file).await.map(Some), Some(name))
+                }
+                Pick::System => (
+                    ipc::call0::<Option<Picked>>("program_file_pick").await,
+                    Some("System picker".into()),
+                ),
+                Pick::Chat(id, name) => (
+                    ipc::call::<_, Picked>("program_file_chat", &json!({"id":id}))
+                        .await
+                        .map(Some),
+                    Some(name),
+                ),
+                Pick::Recheck => (Ok(current.map(|id| (id, 0))), None),
             };
-            let id = match choice {
-                Ok(Some(id)) => id,
-                other => {
-                    if let Err(e) = other {
-                        error.try_set(Some(e));
+            let (id, bytes) = match choice {
+                Ok(Some(picked)) => picked,
+                Ok(None) => {
+                    busy.try_set(false);
+                    return;
+                }
+                Err(e) => {
+                    if let Some(id) = current {
+                        cancel(id);
                     }
+                    selection.try_set(None);
+                    preview.try_set(None);
+                    label.try_set(None);
+                    error.try_set(Some(e));
                     busy.try_set(false);
                     return;
                 }
             };
-            // Going back while the native file chooser is open must not leave
-            // a selection behind or update a disposed Leptos signal.
             if selection.try_set(Some(id)).is_some() {
                 cancel(id);
                 return;
+            }
+            if let Some(name) = name {
+                label.set(Some(format!("{name} · {bytes} bytes")));
             }
             preview.set(None);
             let args = json!({ "selection": id, "start_date": start_date });
@@ -100,6 +145,18 @@ pub fn ProgrammeImportScreen() -> impl IntoView {
                 }
             }
         });
+    };
+    if let Some((id, name)) = source {
+        read(Pick::Chat(id, name));
+    }
+    let picked = move |_| {
+        if let Some(input) = input.get_untracked() {
+            let file = input.files().and_then(|files| files.get(0));
+            input.set_value("");
+            if let Some(file) = file {
+                read(Pick::File(file));
+            }
+        }
     };
     let save = move |_| {
         if busy.get_untracked() {
@@ -154,15 +211,22 @@ pub fn ProgrammeImportScreen() -> impl IntoView {
                             error.set(None);
                         }/>
                 </div>
-                <p class="muted t-sm">"Choose a Pulse programme JSON file up to 2 MiB. Check the dates and exercise matches before you save."</p>
+                <p class="muted t-sm">"Choose a Pulse programme JSON file up to 2 MiB. To read a PDF, attach it in Wren chat."</p>
+                <input id="programme-file" node_ref=input hidden type="file"
+                    accept=".json,application/json,text/plain,application/octet-stream" on:change=picked/>
+                {move || label.get().map(|name|view!{<p class="t-sm file-name">{name}</p>})}
                 <div class="row-wrap">
                     <Button icon=icondata::LuFileUp variant=Variant::Secondary disabled=busy
-                        on_click=Callback::new(move |_| read(true))>
+                        on_click=Callback::new(move |_| {
+                            if let Some(el) = input.get_untracked() { el.click(); }
+                        })>
                         {move || if selection.get().is_some() { "Change file" } else { "Choose file" }}
                     </Button>
-                    {move || (selection.get().is_some() && preview.with(Option::is_none)).then(|| view! {
-                        <Button disabled=busy on_click=Callback::new(move |_| read(false))>"Update preview"</Button>
+                    {move || (selection.get().is_some() && preview.with(Option::is_none) && error.with(Option::is_none)).then(|| view! {
+                        <Button disabled=busy on_click=Callback::new(move |_| read(Pick::Recheck))>"Update preview"</Button>
                     })}
+                    <Button variant=Variant::Ghost small=true disabled=busy
+                        on_click=Callback::new(move |_| read(Pick::System))>"Use system picker"</Button>
                 </div>
                 {move || busy.get().then(||view!{<p class="muted t-sm" role="status">"Working…"</p>})}
                 {move || error.get().map(|e|view!{<Banner tone=Tone::Error>{e}</Banner>})}

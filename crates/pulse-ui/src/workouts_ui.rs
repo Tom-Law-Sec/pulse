@@ -359,7 +359,7 @@ pub fn WorkoutsScreen() -> impl IntoView {
                 <h3 class="section-title">"Programmes"</h3>
                 <div class="list">
                     <ListRow title="Import programme".into() subtitle="Review dates, targets and exercise matches from JSON".into() icon=icondata::LuFileUp chevron=true
-                        on_click=Callback::new(move |_| nav.push(Screen::ProgrammeImport))/>
+                        on_click=Callback::new(move |_| nav.push(Screen::ProgrammeImport(None)))/>
                 </div>
                 {move || match programs.get() {
                     None => view! { <Loading rows=2/> }.into_any(),

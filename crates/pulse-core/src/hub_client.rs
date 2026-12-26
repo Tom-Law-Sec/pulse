@@ -751,6 +751,24 @@ impl HubClient {
         self.ask(req).await
     }
 
+    /// Only a paired hub file id may reach the programme preview. Limit the
+    /// response as it arrives, even if an attachment reported a smaller size.
+    pub async fn programme_attachment(&self, id: &str) -> Result<Vec<u8>, HubError> {
+        if id.len() != 36 || uuid::Uuid::parse_str(id).is_err() {
+            return Err(HubError::Invalid(
+                "Choose a programme attachment from chat.".into(),
+            ));
+        }
+        let url = self.url_id("/v1/chat/files", id)?;
+        let (_, data) = self
+            .bytes(
+                self.http.get(url).timeout(TRANSFER),
+                crate::MAX_PROGRAM_FILE_BYTES,
+            )
+            .await?;
+        Ok(data)
+    }
+
     /// A chat file's type and bytes.
     pub async fn file_get(&self, id: &str) -> Result<(String, Vec<u8>), HubError> {
         let u = self.url_id("/v1/chat/files", id)?;

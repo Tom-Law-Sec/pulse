@@ -5,6 +5,7 @@
 
 mod cards;
 mod composer;
+pub(crate) use composer::data_url;
 mod messages;
 mod state;
 mod threads;

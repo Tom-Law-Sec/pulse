@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.18
+
+- Preview a JSON attachment directly from Wren chat before confirming in Workouts. The paired app fetches the original bytes with a 2 MiB limit.
+- Read local files through the same file reader as chat, with a second system picker available. Check the selection name and byte count before saving.
+- Accept marked UTF-16 as well as UTF-8. Identify PDF files, saved web pages, archives and unsupported text so a wrong download is easier to fix.
+- Uses the same database schema as 0.1.17.
+
 ## 0.1.17
 
 - Import [multi-week programmes](docs/PROGRAMMES.md) in Workouts or from a Wren JSON attachment. Review dates, exercise matches and targets before confirming.

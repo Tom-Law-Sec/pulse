@@ -57,6 +57,86 @@ fn verify_80(db: &Db) {
 }
 
 #[test]
+#[ignore = "opt-in preview of a local programme on a December Saturday"]
+fn local_fixture_december_saturday_preview() {
+    let bytes =
+        std::fs::read(std::env::var_os("PULSE_TEST_PROGRAMME").expect("local JSON fixture"))
+            .unwrap();
+    let db = Db::open_in_memory().unwrap();
+    let date = NaiveDate::from_ymd_opt(2026, 12, 26).unwrap();
+    let preview = db.preview_program_file(&bytes, date).unwrap();
+    assert_eq!(preview.sessions.len(), 80);
+    assert_eq!(preview.sessions[0].date, date);
+    assert!(db.programs().unwrap().is_empty());
+}
+
+#[test]
+fn import_decodes_marked_text_and_binds_confirmation_to_original_bytes() {
+    let mut db = Db::open_in_memory().unwrap();
+    let plain = db.preview_program_file(SAMPLE, start()).unwrap();
+    let text = std::str::from_utf8(SAMPLE).unwrap();
+    let mut le = vec![0xff, 0xfe];
+    let mut be = vec![0xfe, 0xff];
+    for word in text.encode_utf16() {
+        le.extend(word.to_le_bytes());
+        be.extend(word.to_be_bytes());
+    }
+    let bom = [b" \n\xef\xbb\xbf \t".as_slice(), SAMPLE, b" \r\n"].concat();
+    for input in [&bom, &be, &le] {
+        let preview = db.preview_program_file(input, start()).unwrap();
+        assert_eq!(plain.sessions, preview.sessions);
+        assert_eq!(plain.instance_id, preview.instance_id);
+        assert_ne!(plain.fingerprint, preview.fingerprint);
+        assert!(
+            db.confirm_program_file(input, start(), &plain.fingerprint, Source::Ui)
+                .is_err()
+        );
+    }
+    assert!(db.programs().unwrap().is_empty());
+    let instance = save(&mut db, &le);
+    assert_eq!(instance, save(&mut db, SAMPLE));
+    assert_eq!(db.programs().unwrap().len(), 1);
+}
+
+#[test]
+fn bad_document_type_and_encoding_have_actionable_private_errors() {
+    let db = Db::open_in_memory().unwrap();
+    for (bytes, hint) in [
+        (b" \n%PDF-1.7\n\xffprivate".as_slice(), "Wren"),
+        (b"PK\x03\x04\xffprivate", "ZIP"),
+        (b"PK\x05\x06private", "ZIP"),
+        (b"PK\x07\x08private", "ZIP"),
+        (b"\xef\xbb\xbf  <!DOCTYPE html>private", "web page"),
+        (b" \n<html>private", "web page"),
+        (b" \r\n\xef\xbb\xbf \t", "non-empty"),
+        (b"[\"private\"]", "one JSON object"),
+        (b"private", "one JSON object"),
+        (b"{\"private\":1}", "Check v1"),
+        (b"{\"private\":\xff}", "UTF-8"),
+        (b"{\x00}", "UTF-8"),
+        (b"\xff\xfe{\x00}", "UTF-8"),
+        (b"\xfe\xff\x00{\xd8\x00\x00}", "UTF-8"),
+    ] {
+        let msg = db
+            .preview_program_file(bytes, start())
+            .unwrap_err()
+            .to_string();
+        assert!(msg.contains(hint), "expected {hint}");
+        assert!(!msg.contains("private"));
+    }
+    // UTF-16 input can expand to more than two MiB when decoded to UTF-8.
+    let mut large = vec![0xff, 0xfe];
+    large.extend([0x00, 0x4e].repeat(MAX_PROGRAM_FILE_BYTES / 2 - 1));
+    assert!(
+        db.preview_program_file(&large, start())
+            .unwrap_err()
+            .to_string()
+            .contains("2 MiB")
+    );
+    assert!(db.programs().unwrap().is_empty());
+}
+
+#[test]
 #[ignore = "opt-in local check against an owner's programme document"]
 fn local_fixture_from_local_file() {
     let bytes =

@@ -332,6 +332,8 @@ pub fn run() {
             workouts_cmd::exercise_create,
             workouts_cmd::program_parse,
             programme_cmd::program_file_pick,
+            programme_cmd::program_file_input,
+            programme_cmd::program_file_chat,
             programme_cmd::program_file_preview,
             programme_cmd::program_file_confirm,
             programme_cmd::program_file_cancel,

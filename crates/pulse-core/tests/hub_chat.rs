@@ -26,6 +26,10 @@ struct Env {
 /// A hub with chat wired to a mock Hermes that replays the captured run, execd and the stop flag
 /// in a temp folder, served over TLS, and one paired phone.
 async fn env() -> Env {
+    chat_env(false).await
+}
+
+async fn chat_env(files: bool) -> Env {
     let hermes = MockServer::start().await;
     Mock::given(method("POST"))
         .and(path("/v1/runs"))
@@ -52,14 +56,16 @@ async fn env() -> Env {
     let paths = Paths { dir: dir.clone() };
     let (cert, key) = load_or_make_cert(&paths).unwrap();
     let fp = fingerprint(&cert);
-    let hub = Arc::new(
-        Hub::new(
-            Db::open_in_memory().unwrap(),
-            Store::open(&paths.store()).unwrap(),
-        )
-        .unwrap()
-        .with_ops(dir.join("execd.sock"), dir.join("stop")),
-    );
+    let mut hub = Hub::new(
+        Db::open_in_memory().unwrap(),
+        Store::open(&paths.store()).unwrap(),
+    )
+    .unwrap()
+    .with_ops(dir.join("execd.sock"), dir.join("stop"));
+    if files {
+        hub = hub.with_files(paths.hub_db(), paths.store());
+    }
+    let hub = Arc::new(hub);
     let k = dir.join("hermes.key");
     std::fs::write(&k, "test-key\n").unwrap();
     let h = Hermes::new(&hermes.uri(), &k).unwrap();
@@ -311,4 +317,46 @@ async fn conversations_and_stubs_through_the_client() {
         c.chat_log(&made.id, 0, None, None).await,
         Err(HubError::Said(404, _))
     ));
+}
+
+async fn preview_chat_attachment(data: &str) {
+    let e = chat_env(true).await;
+    let r = pulse_hub::tools::call(
+        &e.hub,
+        "chat.send_file",
+        &json!({"name":"programme.json", "mime":"application/json","text":data}),
+    )
+    .unwrap();
+    let file_id = r["file_id"].as_str().unwrap();
+    let bytes = e.client.programme_attachment(file_id).await.unwrap();
+    assert!(bytes == data.as_bytes());
+    let phone = Db::open_in_memory().unwrap();
+    let date = chrono::NaiveDate::from_ymd_opt(2026, 12, 26).unwrap();
+    let preview = phone.preview_program_file(&bytes, date).unwrap();
+    assert_eq!(preview.sessions.len(), 80);
+    assert_eq!(preview.sessions[0].date, date);
+    assert!(phone.programs().unwrap().is_empty());
+    assert!(e.client.programme_attachment("../files").await.is_err());
+    let big = vec![b'x'; pulse_core::MAX_PROGRAM_FILE_BYTES + 1];
+    let oversized = e
+        .client
+        .file_put("large.json", "text/plain", big)
+        .await
+        .unwrap();
+    assert!(matches!(
+        e.client.programme_attachment(&oversized.id).await,
+        Err(HubError::Invalid(_))
+    ));
+}
+
+#[tokio::test]
+async fn preview_outgoing_json_via_pinned_file_download() {
+    preview_chat_attachment(include_str!("../../../fixtures/workouts/sequence-v1.json")).await;
+}
+
+#[tokio::test]
+#[ignore = "opt-in private programme over loopback TLS"]
+async fn local_fixture_outgoing_chat_programme() {
+    let data = std::fs::read_to_string(std::env::var_os("PULSE_TEST_PROGRAMME").unwrap()).unwrap();
+    preview_chat_attachment(&data).await;
 }

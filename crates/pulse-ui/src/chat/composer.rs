@@ -262,7 +262,7 @@ async fn redraw(file: &web_sys::File) -> Option<String> {
         .filter(|u| u.starts_with("data:image/jpeg"))
 }
 
-async fn data_url(file: &web_sys::File) -> Option<String> {
+pub(crate) async fn data_url(file: &web_sys::File) -> Option<String> {
     let r = web_sys::FileReader::new().ok()?;
     let done = js_sys::Promise::new(&mut |ok, _| r.set_onloadend(Some(&ok)));
     r.read_as_data_url(file).ok()?;
@@ -1144,6 +1144,17 @@ fn SaveButton(file: ChatFile) -> impl IntoView {
 
 #[component]
 fn FileRow(file: ChatFile) -> impl IntoView {
+    // Never open an attachment automatically or treat a file name as a path.
+    let programme = (ending(&file.name) == "json" && (1..=2_097_152).contains(&file.bytes)).then(|| {
+        let nav = crate::nav::use_nav();
+        let source = (file.id.clone(), file.name.clone());
+        view! {
+            <Button icon=icondata::LuDumbbell variant=Variant::Secondary small=true
+                on_click=Callback::new(move |_| nav.push(crate::nav::Screen::ProgrammeImport(Some(source.clone()))))>
+                "Preview in Workouts"
+            </Button>
+        }
+    });
     view! {
         {caution(&file).map(|c| view! { <p class="file-caution">{c}</p> })}
         <div class="file">
@@ -1154,6 +1165,7 @@ fn FileRow(file: ChatFile) -> impl IntoView {
             </span>
             <SaveButton file=file/>
         </div>
+        {programme}
     }
 }
 

@@ -4,6 +4,12 @@ Open **Workouts → Programmes → Import programme**. Select a JSON file and a 
 
 In Wren, attach the JSON to an owner message and ask to import it starting on a specific date. Wren calls `workouts.import_program(file_id, start_date)` with the attachment ID and an ISO date. Only the owner's confirmation saves the preview. Changing the attachment, date, matches or saved revision requires another preview. PDFs can be read separately with `chat.read_file`. The workout importer accepts structured JSON.
 
+### If a file will not open
+
+- For a JSON file in a paired chat, tap **Preview in Workouts** under the attachment. This downloads the bytes directly to the preview. It works for files you sent and files you received. Choose a start date and review the plan before saving.
+- For a local file, **Choose file** uses the same reader as chat. **Use system picker** offers a second way to open the file. Check its byte count against the original. If the file is a downloaded page or a ZIP, download the original JSON or extract it first.
+- Send PDFs in **Wren → + → Files** for page-by-page reading. A PDF does not define the IDs, dates and repeated weeks required to import a programme. Ask for the structured v1 file for Workouts.
+
 ## V1 example
 
 This two-week programme runs the introductory week once, then repeats the second week. Start on a Saturday, for example 2027-01-02. The repository also includes a [synthetic 80-session example](../fixtures/workouts/sequence-v1.json).
@@ -61,4 +67,4 @@ Routine references expand at the exact position where they appear. Empty, circul
 
 Mark individual sets as completed and use the item result for non-set measurements or notes. Comparable loads come from earlier completed work in that instance, with matching exercise variant, rep range or time, effort, RIR and side requirements. Unmatched exercises become custom entries on confirmation.
 
-Use UTF-8 JSON up to 2 MiB. The reader bounds expansion to 8 MiB, 32,768 steps, 512 unique exercise names and 200 items per session. A fixed calendar length is never required. Both the app and hub need schema v10 for sync.
+Use UTF-8 JSON up to 2 MiB. Version 0.1.18 also accepts UTF-16 with a byte order mark. Both the original and the decoded text must fit within the limit. The reader bounds expansion to 8 MiB, 32,768 steps, 512 unique exercise names and 200 items per session. A fixed calendar length is never required. Both the app and hub need schema v10 for sync.

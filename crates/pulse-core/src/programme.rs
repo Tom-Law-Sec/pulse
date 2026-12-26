@@ -33,21 +33,83 @@ struct Ready {
     unchanged: bool,
 }
 
+// Decode only for validation. The revision and confirmation fingerprint are bound to
+// the original bytes, including any byte order mark and surrounding whitespace.
+fn decode_programme(bytes: &[u8]) -> Result<ProgrammeFile, Error> {
+    const SIZE: &str = "Choose a non-empty JSON programme up to 2 MiB.";
+    const ENCODING: &str =
+        "This file isn't valid UTF-8 or marked UTF-16. Save the programme as UTF-8 JSON.";
+    if bytes.is_empty() || bytes.len() > MAX_PROGRAM_FILE_BYTES {
+        return Err(bad(SIZE));
+    }
+    let marked = bytes.trim_ascii_start();
+    let decoded;
+    let json = match marked {
+        [0xff, 0xfe, rest @ ..] | [0xfe, 0xff, rest @ ..] => {
+            let (units, remainder) = rest.as_chunks::<2>();
+            if !remainder.is_empty() {
+                return Err(bad(ENCODING));
+            }
+            let word = if marked[0] == 0xff {
+                u16::from_le_bytes
+            } else {
+                u16::from_be_bytes
+            };
+            let mut text = String::with_capacity(rest.len() / 2);
+            for ch in char::decode_utf16(units.iter().copied().map(word)) {
+                text.push(ch.map_err(|_| bad(ENCODING))?);
+                if text.len() > MAX_PROGRAM_FILE_BYTES {
+                    return Err(bad(SIZE));
+                }
+            }
+            decoded = text;
+            decoded.as_bytes()
+        }
+        _ => marked.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes),
+    };
+    // Detect binary signatures before checking UTF-8. Never echo file contents in errors.
+    let head = json.trim_ascii_start();
+    if head.is_empty() {
+        return Err(bad(SIZE));
+    }
+    if head.starts_with(b"%PDF-") {
+        return Err(bad(
+            "This is a PDF. Attach it in Wren → Files to read it. For Workouts, choose a Pulse programme JSON file.",
+        ));
+    }
+    if matches!(
+        head,
+        [b'P', b'K', 3, 4, ..] | [b'P', b'K', 5, 6, ..] | [b'P', b'K', 7, 8, ..]
+    ) {
+        return Err(bad(
+            "This is a ZIP archive. Extract the programme JSON file and choose it here.",
+        ));
+    }
+    if head.starts_with(b"<") {
+        return Err(bad(
+            "This looks like a saved web page. Download the original programme JSON file and try again.",
+        ));
+    }
+    if json.contains(&0) || std::str::from_utf8(json).is_err() {
+        return Err(bad(ENCODING));
+    }
+    if !head.starts_with(b"{") {
+        return Err(bad(
+            "Choose a Pulse v1 programme JSON file containing one JSON object.",
+        ));
+    }
+    serde_json::from_slice(json).map_err(|e| {
+        bad(&format!(
+            "Invalid programme JSON at line {}, column {}. Check v1 fields and types.",
+            e.line(),
+            e.column()
+        ))
+    })
+}
+
 impl Db {
     fn prepare_file(&self, bytes: &[u8], start: NaiveDate) -> Result<Ready, Error> {
-        if bytes.is_empty() || bytes.len() > MAX_PROGRAM_FILE_BYTES {
-            return Err(bad("Choose a non-empty JSON programme up to 2 MiB."));
-        }
-        let file: ProgrammeFile = serde_json::from_slice(
-            bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes),
-        )
-        .map_err(|e| {
-            bad(&format!(
-                "Invalid programme JSON at line {}, column {}. Check v1 fields and types.",
-                e.line(),
-                e.column()
-            ))
-        })?;
+        let file = decode_programme(bytes)?;
         let instance = format!("pg-{}", hash(&format!("{}/{}", file.id, start)));
         let days = resolve::resolve(&file, start, &instance)?;
         let revision =
