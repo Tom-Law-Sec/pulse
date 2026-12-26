@@ -183,6 +183,29 @@ pub fn label(name: &str, preview: &str) -> Label {
             );
         }
         "today_overview" => return l("Checking today", "Checked today", false),
+        "chat_read_file" => return l("Reading an attachment", "Read an attachment", false),
+        "workouts_programmes" => {
+            return l(
+                "Checking your training week",
+                "Checked your training week",
+                false,
+            );
+        }
+        // Import only prepares a preview. The paired owner's answer is the save.
+        "workouts_import_program" => {
+            return l(
+                "Previewing your programme",
+                "Prepared a programme preview",
+                false,
+            );
+        }
+        "workouts_record_result" => {
+            return l(
+                "Recording your result",
+                "Recorded your workout result",
+                true,
+            );
+        }
         "ops_status" => return l("Checking on a fix", "Checked on a fix", false),
         "ops_propose" => return l("Proposing a fix", "Proposed a fix", true),
         _ => {}
@@ -502,6 +525,18 @@ mod tests {
         );
         assert_eq!(now("", ""), "Using a tool");
         assert!(now(&"x".repeat(500), "").len() < 80);
+    }
+
+    #[test]
+    fn programme_preview_does_not_claim_a_workout_was_saved() {
+        for name in [
+            "mcp_pulse_chat_read_file",
+            "workouts.programmes",
+            "mcp_pulse_hub_workouts_import_program",
+        ] {
+            assert!(!label(name, "").writes);
+        }
+        assert!(label("workouts.record_result", "").writes);
     }
 
     #[test]

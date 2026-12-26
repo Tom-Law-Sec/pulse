@@ -197,6 +197,42 @@ pub struct MatchIndex {
 }
 
 impl MatchIndex {
+    /// Prefer the exact written variant or an established training synonym.
+    /// Keep a strict threshold for other names to avoid substituting different equipment.
+    pub(crate) fn programme_match(&self, query: &str) -> Option<ExerciseMatch> {
+        let q = query.to_ascii_lowercase();
+        let alias = match q.as_str() {
+            "press-up" | "press-ups" | "press-up check" => "Push-Up",
+            "pull-up check" | "strict pull-up" | "strict pull-ups" => "Pull-ups",
+            "farmer carry" | "farmer's carry" => "Farmer's Walk",
+            "double db front squat" => "Dumbbell Front Squat",
+            "standing db overhead press" => "Standing Dumbbell Press",
+            "air squat" | "air squats" => "Bodyweight Squat",
+            "cable pressdowns" => "Triceps Pushdown",
+            "warm-up walk" | "slow walk" | "cool-down walk" => "Walking",
+            "jog" => "Jogging",
+            "easy cycling" | "steady bike" | "easy spin" | "bike intervals" => "Cycling",
+            "run intervals" => "Run",
+            "90/90 hip switch" => "90/90 Hip Switches",
+            "db reverse lunge" => "Reverse lunges",
+            _ => query,
+        };
+        for candidate in [query, alias] {
+            if let Some((id, name, _)) = self
+                .entries
+                .iter()
+                .find(|(_, name, _)| name.eq_ignore_ascii_case(candidate))
+            {
+                return Some(ExerciseMatch {
+                    exercise_id: id.clone(),
+                    name: name.clone(),
+                    score: 1.0,
+                });
+            }
+        }
+        self.best(query).filter(|m| m.score >= 0.90)
+    }
+
     pub fn best(&self, query: &str) -> Option<ExerciseMatch> {
         let mut best: Option<(f64, usize, &(String, String, String))> = None;
         for e in &self.entries {

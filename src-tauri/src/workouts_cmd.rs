@@ -138,9 +138,10 @@ pub fn workout_remove_exercise(
     db: State<'_, DbState>,
     workout_id: String,
     exercise_id: String,
+    item_id: Option<String>,
 ) -> Result<(), String> {
     with(&db, |d| {
-        d.remove_exercise_from_workout(&workout_id, &exercise_id, Source::Ui)
+        d.remove_workout_item(&workout_id, &exercise_id, item_id.as_deref(), Source::Ui)
     })
 }
 
@@ -149,10 +150,17 @@ pub fn set_add(
     db: State<'_, DbState>,
     workout_id: String,
     exercise_id: String,
+    item_id: Option<String>,
     warmup: bool,
 ) -> Result<String, String> {
     with(&db, |d| {
-        d.add_set(&workout_id, &exercise_id, warmup, Source::Ui)
+        d.add_set_for_item(
+            &workout_id,
+            &exercise_id,
+            item_id.as_deref(),
+            warmup,
+            Source::Ui,
+        )
     })
 }
 

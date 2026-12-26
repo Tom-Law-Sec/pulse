@@ -219,6 +219,7 @@ fn Schedule() -> impl IntoView {
                 </Card> }
             });
         let s_rows = sessions.into_iter().map(|s| {
+            let position = s.programme.map(crate::programme_ui::position);
             let sub = if s.cardio { format!("{} · cardio", s.program_name) } else {
                 format!("{} · {} exercise{}", s.program_name, s.exercise_count, if s.exercise_count == 1 { "" } else { "s" })
             };
@@ -227,8 +228,15 @@ fn Schedule() -> impl IntoView {
             view! {
                 <div class="row">
                     <span class="time">"–"</span>
-                    <span class="row-text"><span class="row-title">{title}</span><span class="row-sub">{sub}</span></span>
+                    <span class="row-text"><span class="row-title">{title}</span><span class="row-sub">{sub}</span>
+                        {position.map(|label|view!{ <span class="programme-cycle">{label}</span> })}
+                    </span>
                     {match status {
+                        SessionStatus::Done if s.programme.is_some() && s.workout_id.is_some() => view! {
+                            <Button variant=Variant::Secondary small=true on_click=Callback::new(move |_| {
+                                if let Some(id) = &s.workout_id { nav.push(Screen::Workout(id.clone())); }
+                            })>"Results"</Button>
+                        }.into_any(),
                         SessionStatus::Done => view! { <span class="mono faint">"Done"</span> }.into_any(),
                         st => view! { <Button variant=Variant::Secondary small=true
                             on_click=Callback::new(move |_| crate::workouts_ui::start_session(s2.clone(), ctx, nav))>

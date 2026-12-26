@@ -136,8 +136,16 @@ pub const ABOUT: &[(&str, &str)] = &[
         "Exercises, sets, reps and targets per program day.",
     ),
     (
+        "programme_items",
+        "Imported programme items with stable keys, full prescriptions and comparison groups.",
+    ),
+    (
+        "programme_actuals",
+        "Snapshots of targets and results by programme instance, occurrence and item. Join sets by workout_id and exercise_order.",
+    ),
+    (
         "workout_schedule",
-        "Which program day falls on which weekday.",
+        "Which program day falls on which weekday, including ordered multi-week programmes with optional repeat tails.",
     ),
     (
         "workouts",

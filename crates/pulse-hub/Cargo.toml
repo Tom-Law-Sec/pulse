@@ -12,6 +12,7 @@ chrono.workspace = true
 chrono-tz = "0.10"
 getrandom = "0.3"
 hyper = "1"
+lopdf = { version = "0.48", default-features = false }
 hyper-util = { version = "0.1", features = ["server-auto", "service", "tokio"] }
 pulse-core = { path = "../pulse-core" }
 pulse-types.workspace = true

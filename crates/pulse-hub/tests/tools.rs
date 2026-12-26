@@ -104,6 +104,16 @@ fn phone_data_reaches_wren_in_every_module() {
     );
     push(&phone, &h);
 
+    let planned = call(&h, "workouts.sessions", &json!({"date":"2026-03-21"})).unwrap();
+    let session = data(&planned)
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["program_name"] == "Synced programme")
+        .unwrap();
+    let logged = call(&h, "workouts.get", &json!({"id":session["workout_id"]})).unwrap();
+    assert_eq!(data(&logged)["exercises"][0]["result"], "30 s each side");
+
     let habits = call(&h, "habits.list", &json!({})).unwrap();
     assert!(!data(&habits)["habits"].as_array().unwrap().is_empty());
     let notes = call(&h, "search_everything", &json!({ "query": "squat" })).unwrap();
@@ -159,9 +169,41 @@ fn phone_data_reaches_wren_in_every_module() {
 }
 
 /// Rows the demo doesn't make: a CSV import, a Gadgetbridge import, a note link, a finance
-/// rule and a deleted to-do.
+/// rule, a deleted to-do and a programme with an actual result.
 fn seed_what_the_demo_lacks(phone: &mut Db) {
     use pulse_core::csv_import;
+    let start = "2026-03-21".parse().unwrap();
+    let file = br#"{"version":1,"id":"sync","name":"Synced programme","weekdays":[6],
+        "weeks":[{"week":1,"sessions":[{"id":"sat","name":"Timed",
+        "items":[{"id":"carry","name":"Suitcase carry","sets":1,"duration_s":30,"per_side":true}]}]}]}"#;
+    let plan = phone.preview_program_file(file, start).unwrap();
+    phone
+        .confirm_program_file(file, start, &plan.fingerprint, Source::Ui)
+        .unwrap();
+    let session = phone
+        .sessions_on(start)
+        .unwrap()
+        .into_iter()
+        .find(|s| s.program_name == "Synced programme")
+        .unwrap();
+    let workout = phone
+        .start_workout(
+            pulse_core::StartFrom::Session(&session),
+            start,
+            Utc::now(),
+            Source::Ui,
+        )
+        .unwrap();
+    let detail = phone.workout_detail(&workout).unwrap();
+    phone
+        .record_programme_result(
+            &workout,
+            detail.exercises[0].item_id.as_deref().unwrap(),
+            "30 s each side",
+            Source::Ui,
+        )
+        .unwrap();
+
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures");
     let bytes = std::fs::read(root.join("csv/tab_iso_time.tsv")).unwrap();
     let (text, _) = csv_import::decode(&bytes);
@@ -486,6 +528,10 @@ fn every_user_action_has_a_wren_tool() {
         ("import_undo", "finance.undo_import"),
         ("exercise_create", "workouts.create_exercise"),
         ("program_save", "workouts.save_program"),
+        ("program_file_confirm", "workouts.import_program"),
+        ("program_file_preview", "workouts.import_program"),
+        ("programme_status", "workouts.programmes"),
+        ("programme_result", "workouts.record_result"),
         ("program_delete", "workouts.delete_programs"),
         ("schedule_set", "workouts.set_schedule"),
         ("session_skip", "workouts.skip_session"),
@@ -643,6 +689,14 @@ fn every_user_action_has_a_wren_tool() {
         ("news_feed", "headlines the phone reads itself"),
         ("backup_export", "file picker"),
         ("backup_pick", "file picker"),
+        (
+            "program_file_pick",
+            "local file picker, Wren reads an attached chat file instead",
+        ),
+        (
+            "program_file_cancel",
+            "discard the phone's in-memory import preview",
+        ),
         ("backup_restore", "replaces the phone's database"),
         ("data_wipe", "wipes the phone"),
         (

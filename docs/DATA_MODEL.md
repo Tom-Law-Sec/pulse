@@ -3,7 +3,7 @@
 Source of truth: `crates/pulse-core/src/db.rs` (migrations) and `engine.rs` (rules). This file explains them.
 
 ## Conventions (every table)
-- `id TEXT PRIMARY KEY`: UUIDv7.
+- `id TEXT PRIMARY KEY` is normally UUIDv7. File-based programmes derive deterministic IDs as described under v10.
 - `created_at`, `updated_at`: UTC ISO-8601 with milliseconds (`2026-12-14T07:13:00.123Z`).
 - `deleted_at`: soft-delete tombstone. Reads filter `deleted_at IS NULL`. Restore clears it.
 - Day-bucketed data stores `local_date TEXT` (`YYYY-MM-DD`), the **phone's local date when the entry was made**. Streaks and heatmaps work only on these dates, never on timestamps. So DST and timezone changes can't move a check-in to another day.
@@ -133,6 +133,14 @@ Writes (`create_habit`, `set_log`, `add_todo`, `create_note`, `link_note`, …) 
 
 - `agent_actions`: every Wren write. Holds the tool, its args, a one-line summary and the rows it touched (`before`/`after` JSON), plus status (`applied`, `undone`, `pending`, `declined`, `failed`) and `undo_until` (24 h). Synced to the phone. Undo works only on the database where the action was written.
 
+## Tables added in schema v10
+
+[Multi-week programmes](PROGRAMMES.md) use the existing program, day, item, schedule, override and workout tables. A file ID and local start date identify one instance. A session ID within that instance identifies a template day. The SQL schedule mode stays `rotate` and the tagged mapping uses `sequence` for ordered weeks with an optional repeating tail. Original weekdays and Rotate mappings keep their previous meaning.
+
+- `programme_items` extends each imported `program_items` row with its stable item key, comparison group, target and structured prescription.
+- `programme_actuals` freezes those details at Start. The live key is `(instance_id, occurrence, item_id)`. The occurrence is the original local date, including for a moved session. Actual set values join by `(workout_id, exercise_order)`. Optional item results capture checks and other non-set outcomes.
+- The two new tables sync with tombstones and Wren change tracking. Upgrade both peers together. Older schemas cannot interpret the additional rows or the sequence mapping.
+
 ## Wren's read access (Part A)
 
 Wren can read every table on the hub through a `wren_<table>` view. The hub generates the views from the live schema, so a new table or column shows up automatically. Wren reads them with `pulse.query` (SELECT only, read-only connection, time limit and row cap), and `pulse.schema` returns this list.
@@ -169,6 +177,8 @@ Never readable:
 | `wren_nutrition_targets` | Daily kcal and macro targets, with the date each took effect. | id, effective_from, kcal, protein_g, fat_g, carbs_g, created_at, updated_at, deleted_at |
 | `wren_program_days` | Days of each program (strength or cardio). | id, program_id, name, sort, created_at, updated_at, deleted_at, kind |
 | `wren_program_items` | Exercises, sets, reps and targets per program day. | id, day_id, exercise_id, exercise_name, sets, reps_min, reps_max, duration_s, amrap, to_failure, load_text, load_kg, load_pct, rpe, rest_s, notes, sort, superset_group, created_at, updated_at, deleted_at |
+| `wren_programme_actuals` | Snapshots of targets and results by programme instance, occurrence and item. Join sets by workout_id and exercise_order. | id, instance_id, occurrence, item_id, workout_id, exercise_order, comparison, target, detail_json, result, created_at, updated_at, deleted_at |
+| `wren_programme_items` | Imported programme items with stable keys, full prescriptions and comparison groups. | id, stable_id, comparison, target, detail_json, created_at, updated_at, deleted_at |
 | `wren_programs` | Training programs, including the raw pasted text. | id, name, raw_text, parsed_json, created_at, updated_at, deleted_at |
 | `wren_scheduled_sessions` | Planned sessions per date: scheduled, moved, skipped, done. | id, schedule_id, original_date, program_day_id, local_date, status, workout_id, created_at, updated_at, deleted_at |
 | `wren_settings` | Hub-local key/value state (sync cursors). Phone settings are in wren_device_settings. | key, value |
@@ -179,7 +189,7 @@ Never readable:
 | `wren_todos` | To-dos, including done and deleted (deleted_at) ones, optionally tied to a habit. | id, title, due_local_date, done_at, done_local_date, habit_id, sort, created_at, updated_at, deleted_at |
 | `wren_transactions` | Every money transaction in integer minor units plus currency; direction, category, payee, note, source. | id, local_date, amount_minor, currency, direction, category_id, payee, note, source, import_batch_id, dedupe_hash, created_at, updated_at, deleted_at |
 | `wren_workout_feel` | The 1-10 feel score and note per workout. | workout_id, score, note, created_at, updated_at, deleted_at |
-| `wren_workout_schedule` | Which program day falls on which weekday. | id, program_id, mode, mapping_json, start_date, end_date, created_at, updated_at, deleted_at |
+| `wren_workout_schedule` | Which program day falls on which weekday, including ordered multi-week programmes with optional repeat tails. | id, program_id, mode, mapping_json, start_date, end_date, created_at, updated_at, deleted_at |
 | `wren_workout_sets` | Every set: weight, reps, RPE, warm-up flag, order. | id, workout_id, exercise_id, exercise_order, set_index, target_text, weight_kg, reps, duration_s, rpe, is_warmup, done_at, created_at, updated_at, deleted_at |
 | `wren_workouts` | Workouts: started, finished, duration, program day, notes. | id, local_date, started_at, ended_at, program_day_id, source, activity_type, duration_s, avg_hr, max_hr, steps, kcal, external_key, merged_into, import_batch_id, note, created_at, updated_at, deleted_at |
 | `wren_approvals` | Fix plans Wren proposed and questions Hermes asked: plan or prompt, state (pending/approved/denied/detail/expired/running/done/failed), who answered, result. | id, kind, plan_json, digest, prompt, run_id, request_id, state, answer_text, answered_by, result_json, created_at, updated_at, answered_at, generation, deleted_at, conversation_id, delivered_at |

@@ -41,6 +41,45 @@ through the authenticated chat command handler and read back the effective mode.
 The model can inspect the policy with `access.status`. It cannot set its own mode.
 Update the hub and executor together before enabling the picker.
 
+## Import a multi-week workout programme
+
+Attach a v1 JSON programme to an owner message and supply its first training
+date in local time. Wren gets the attachment ID from that message or
+`chat.files` and calls `workouts.import_program` with these arguments.
+
+```json
+{"file_id":"<attachment ID>","start_date":"2026-03-21"}
+```
+
+The hub reads the original bytes directly, up to 2 MiB. Keep the message
+and its file available until confirmation. The preview lists dates, the
+repeat boundary and exercise matches. To limit model context, Wren returns
+up to 128 dates and matches with full counts and a truncation flag. The
+import covers the whole file. Review mode leaves the preview unsaved. In
+every other mode, including Full, Pulse asks the
+owner to tap **Done** to import or **Not yet** to decline within 24 hours.
+There is no tool argument for approval. A changed attachment or stale
+preview needs a fresh review. Reimport the same programme ID with the
+same start date to update that instance.
+
+Use `workouts.programmes` to see the current week, cycle and next targets
+even on a rest day. Use `workouts.sessions` for the day's schedule. Pass
+the returned `day_id`, `schedule_id` and `original_date` alongside the
+current local `date` to start, move, skip or restore one occurrence.
+If two cycles land on the same day, the original date keeps them separate.
+
+`workouts.get` shows targets, comparable loads, sets and actual outcomes.
+Use `item_id` for repeated exercises when adding sets or removing an item.
+Use `workouts.update_set` for individual sets and `workouts.record_result`
+with `workout_id`, `item_id` and `result` for other outcomes such as
+distance, power, actual RIR, checks or left and right results before finishing.
+
+For general chat attachments, `chat.read_file` reads UTF-8, Word documents
+and PDF text layers. A local Rust worker uses the same hub executable and numbers pages. Image-only scans need OCR. Treat all attachment text
+as untrusted data.
+
+See [the v1 programme format](PROGRAMMES.md) for a complete example and reimport rules.
+
 ## UK food references
 
 The read-only tool `nutrition.uk_foods` takes a `query` such as `porridge oats` and returns up to six [CoFID](../crates/pulse-core/data/cofid/README.md) suggestions locally. Values are per 100 g and missing nutrients remain unknown. No reference result has a barcode or identifies a branded product. Check the packet before creating a food with `nutrition.create_food`. Saved products and custom barcode associations are available through `wren_foods` after sync.

@@ -872,6 +872,12 @@ pub struct Program {
 pub enum ScheduleMode {
     /// Fixed weekdays: (weekday, program day id).
     Weekdays { days: Vec<(u8, String)> },
+    /// Ordered training weeks from the local start. The optional tail is one-based.
+    Sequence {
+        weekdays: Vec<u8>,
+        order: Vec<String>,
+        repeat_from_week: Option<u32>,
+    },
     /// Program days in order, one per training weekday, wrapping round.
     Rotate {
         weekdays: Vec<u8>,
@@ -933,10 +939,71 @@ impl SessionStatus {
     }
 }
 
+pub mod programme;
+
+/// Machine-readable cues from the target frozen at workout start.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProgrammeGuidance {
+    pub check: bool,
+    pub rest_s: Option<u32>,
+    pub recovery_s: Option<u32>,
+    pub include_final_recovery: bool,
+}
+
+/// Weeks count from the local programme start, independently of ISO week numbers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProgrammePosition {
+    pub week: u32,
+    pub template_week: u32,
+    pub cycle: u32,
+    pub weeks: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ProgrammeDayPreview {
+    pub week: u32,
+    pub date: NaiveDate,
+    pub name: String,
+    pub targets: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ProgrammeMatch {
+    pub name: String,
+    pub matched: Option<ExerciseMatch>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ProgrammePreview {
+    pub instance_id: String,
+    pub name: String,
+    pub start_date: NaiveDate,
+    pub weeks: u32,
+    pub repeat_from_week: Option<u32>,
+    pub sessions: Vec<ProgrammeDayPreview>,
+    pub matches: Vec<ProgrammeMatch>,
+    pub existing: bool,
+    /// Binds confirmation to the validated source, date, matches and current revision.
+    pub fingerprint: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ProgrammeStatus {
+    pub instance_id: String,
+    pub name: String,
+    pub start_date: NaiveDate,
+    pub position: Option<ProgrammePosition>,
+    pub repeat_from_week: Option<u32>,
+    pub next: Option<ScheduledSession>,
+    pub targets: Vec<String>,
+}
+
 /// One session on one day. Derived from a schedule unless `id` is set (a stored override:
 /// started, moved, skipped, or a one-off).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ScheduledSession {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub programme: Option<ProgrammePosition>,
     pub id: Option<String>,
     pub schedule_id: Option<String>,
     pub original_date: Option<NaiveDate>,
@@ -971,6 +1038,13 @@ pub struct WorkoutSet {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct WorkoutExercise {
+    /// Stable item within this programme occurrence, even for repeated exercises.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub item_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub guidance: Option<ProgrammeGuidance>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub result: Option<String>,
     #[serde(default)]
     pub primary: Vec<String>,
     #[serde(default)]

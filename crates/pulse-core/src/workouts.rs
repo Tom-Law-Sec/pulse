@@ -100,9 +100,125 @@ struct SetRow {
     set_index: u32,
     target: String,
     input: SetInput,
+    programme: Option<ProgrammeKey>,
+    result: Option<String>,
+    detail: Option<String>,
+}
+
+#[derive(serde::Deserialize)]
+struct GuidanceSnapshot {
+    work: NamedGuidance,
+}
+#[derive(serde::Deserialize)]
+struct NamedGuidance {
+    name: String,
+    #[serde(flatten)]
+    cue: pulse_types::ProgrammeGuidance,
+}
+
+/// A template can recur indefinitely. Its date before any move, together
+/// with the instance and source item, identifies this particular effort.
+struct ProgrammeKey {
+    instance: String,
+    occurrence: NaiveDate,
+    item: String,
+    comparison: String,
+}
+
+struct ProgrammeTarget {
+    key: ProgrammeKey,
+    text: String,
+    detail: String,
+}
+
+impl ProgrammeTarget {
+    fn snapshot(
+        &self,
+        tx: &Transaction,
+        workout: &str,
+        order: usize,
+        source: Source,
+    ) -> Result<(), Error> {
+        let id = new_id();
+        tx.execute(
+            "INSERT INTO programme_actuals
+             (id, instance_id, occurrence, item_id, workout_id, exercise_order, comparison, target,
+              detail_json, created_at, updated_at)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?10)",
+            params![
+                id,
+                self.key.instance,
+                self.key.occurrence,
+                self.key.item,
+                workout,
+                order as i64,
+                self.key.comparison,
+                self.text,
+                self.detail,
+                now_utc()
+            ],
+        )?;
+        log_change(tx, "programme_actuals", &id, Op::Insert, source)
+    }
 }
 
 impl Db {
+    fn programme_target(
+        &self,
+        instance: &str,
+        occurrence: NaiveDate,
+        item: &str,
+    ) -> Result<ProgrammeTarget, Error> {
+        self.conn
+            .query_row(
+                "SELECT stable_id, comparison, target, detail_json
+             FROM programme_items WHERE id = ?1 AND deleted_at IS NULL",
+                [item],
+                |r| {
+                    Ok(ProgrammeTarget {
+                        key: ProgrammeKey {
+                            instance: instance.into(),
+                            occurrence,
+                            item: r.get(0)?,
+                            comparison: r.get(1)?,
+                        },
+                        text: r.get(2)?,
+                        detail: r.get(3)?,
+                    })
+                },
+            )
+            .optional()?
+            .ok_or(Error::NotFound("programme target"))
+    }
+
+    /// Do not borrow the heaviest set from an unrelated variant, another
+    /// instance, or a later occurrence when reviewing history.
+    fn comparable_set(&self, key: &ProgrammeKey) -> Result<Option<SetInput>, Error> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT s.weight_kg, s.reps, s.duration_s
+             FROM programme_actuals a
+             JOIN workouts w ON w.id = a.workout_id
+             JOIN workout_sets s ON s.workout_id = w.id AND s.exercise_order = a.exercise_order
+             WHERE a.instance_id = ?1 AND a.comparison = ?2 AND a.occurrence < ?3
+               AND a.deleted_at IS NULL AND s.deleted_at IS NULL AND w.deleted_at IS NULL
+               AND w.ended_at IS NOT NULL AND s.done_at IS NOT NULL AND s.is_warmup = 0
+             ORDER BY a.occurrence DESC, (a.item_id = ?4) DESC, coalesce(s.weight_kg,0) DESC,
+                      coalesce(s.reps,0) DESC, coalesce(s.duration_s,0) DESC LIMIT 1",
+                params![key.instance, key.comparison, key.occurrence, key.item],
+                |r| {
+                    Ok(SetInput {
+                        weight_kg: r.get(0)?,
+                        reps: r.get(1)?,
+                        duration_s: r.get(2)?,
+                        ..Default::default()
+                    })
+                },
+            )
+            .optional()?)
+    }
+
     /// Starts a workout. From a program day, every item gets its prescribed sets, pre-filled with
     /// the program load or, failing that, last time's top set.
     pub fn start_workout(
@@ -112,15 +228,38 @@ impl Db {
         now: DateTime<Utc>,
         source: Source,
     ) -> Result<String, Error> {
-        let day_id = match &from {
+        let (day_id, session) = match from {
             StartFrom::Session(s) => {
-                if let Some(w) = &s.workout_id {
-                    return Ok(w.clone()); // already started: resume
+                let live = self.current_session(s)?;
+                if let Some(w) = live.workout_id {
+                    return Ok(w);
                 }
-                Some(s.day_id.clone())
+                if live.status == SessionStatus::Skipped {
+                    return Err(Error::Invalid(
+                        "Restore this skipped session before starting it.".into(),
+                    ));
+                }
+                (Some(live.day_id.clone()), Some(live))
             }
-            StartFrom::Day(d) => Some(d.to_string()),
-            StartFrom::Empty => None,
+            StartFrom::Day(d) => (Some(d.to_string()), None),
+            StartFrom::Empty => (None, None),
+        };
+        let instance = day_id
+            .as_deref()
+            .map(|d| self.imported_instance(d))
+            .transpose()?
+            .flatten();
+        let occurrence = if let Some(instance) = instance {
+            let date = session
+                .as_ref()
+                .filter(|s| s.programme.is_some() && s.schedule_id.is_some())
+                .and_then(|s| s.original_date)
+                .ok_or_else(|| {
+                    Error::Invalid("Start this programme from its scheduled date.".into())
+                })?;
+            Some((instance, date))
+        } else {
+            None
         };
         let (title, items) = match &day_id {
             Some(d) => {
@@ -138,14 +277,25 @@ impl Db {
             None => ("Workout".to_string(), Vec::new()),
         };
         let mut prefill = Vec::new();
+        if occurrence.is_some() && items.is_empty() {
+            return Err(Error::NotFound("programme items"));
+        }
         for it in &items {
-            let Some(ex) = &it.exercise_id else { continue };
-            prefill.push((
-                ex.clone(),
-                describe(&it.rx),
-                it.rx.clone(),
-                self.top_set(ex, None)?,
-            ));
+            let Some(ex) = &it.exercise_id else {
+                if occurrence.is_some() {
+                    return Err(Error::NotFound("programme exercise"));
+                }
+                continue;
+            };
+            let programme = occurrence
+                .as_ref()
+                .map(|(instance, date)| self.programme_target(instance, *date, &it.id))
+                .transpose()?;
+            let last = match &programme {
+                Some(target) => self.comparable_set(&target.key)?,
+                None => self.top_set(ex, None)?,
+            };
+            prefill.push((ex, &it.rx, last, programme));
         }
         let started = now.to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
         let tx = self.conn.transaction()?;
@@ -157,7 +307,13 @@ impl Db {
             params![id, local_date, started, day_id, title, ts],
         )?;
         log_change(&tx, "workouts", &id, Op::Insert, source)?;
-        for (order, (ex, target, rx, last)) in prefill.iter().enumerate() {
+        for (order, (ex, rx, last, programme)) in prefill.into_iter().enumerate() {
+            let target = if let Some(programme) = programme {
+                programme.snapshot(&tx, &id, order, source)?;
+                programme.text
+            } else {
+                describe(rx)
+            };
             let n = rx.sets.unwrap_or(1).clamp(1, 50);
             for i in 0..n {
                 let input = SetInput {
@@ -168,10 +324,10 @@ impl Db {
                     is_warmup: false,
                     done: false,
                 };
-                insert_set(&tx, &id, ex, order as u32, i, target, &input, source)?;
+                insert_set(&tx, &id, ex, order as u32, i, &target, &input, source)?;
             }
         }
-        if let StartFrom::Session(s) = &from {
+        if let Some(s) = &session {
             Self::upsert_session(
                 &tx,
                 s,
@@ -213,13 +369,36 @@ impl Db {
     }
 
     fn workout_open(tx: &Transaction, id: &str) -> Result<(), Error> {
-        let ended: Option<Option<String>> = tx
-            .query_row("SELECT ended_at FROM workouts WHERE id = ?1 AND deleted_at IS NULL AND source = 'manual'", [id], |r| r.get(0))
+        // Legacy plans allow corrections after finishing. A programme log is
+        // a frozen result for its occurrence, including any extra sets.
+        let frozen: Option<bool> = tx
+            .query_row(
+                "SELECT w.ended_at IS NOT NULL AND coalesce(d.program_id GLOB 'pg-*', 0)
+                 FROM workouts w LEFT JOIN program_days d ON d.id = w.program_day_id
+                 WHERE w.id = ?1 AND w.deleted_at IS NULL AND w.source = 'manual'",
+                [id],
+                |r| r.get(0),
+            )
             .optional()?;
-        match ended {
+        match frozen {
             None => Err(Error::NotFound("workout")),
-            Some(_) => Ok(()),
+            Some(true) => Err(Error::Invalid(
+                "Finished programme workouts are read-only.".into(),
+            )),
+            Some(false) => Ok(()),
         }
+    }
+
+    fn set_editable(tx: &Transaction, set_id: &str) -> Result<(), Error> {
+        let workout: String = tx
+            .query_row(
+                "SELECT workout_id FROM workout_sets WHERE id = ?1 AND deleted_at IS NULL",
+                [set_id],
+                |r| r.get(0),
+            )
+            .optional()?
+            .ok_or(Error::NotFound("set"))?;
+        Self::workout_open(tx, &workout)
     }
 
     pub fn add_exercise_to_workout(
@@ -233,7 +412,7 @@ impl Db {
         let tx = self.conn.transaction()?;
         Self::workout_open(&tx, workout_id)?;
         let order: u32 = tx.query_row(
-            "SELECT coalesce(max(exercise_order) + 1, 0) FROM workout_sets WHERE workout_id = ?1 AND deleted_at IS NULL",
+            "SELECT coalesce(max(exercise_order) + 1, 0) FROM workout_sets WHERE workout_id = ?1",
             [workout_id],
             |r| r.get(0),
         )?;
@@ -255,14 +434,62 @@ impl Db {
         warmup: bool,
         source: Source,
     ) -> Result<String, Error> {
+        self.add_set_for_item(workout_id, exercise_id, None, warmup, source)
+    }
+
+    /// Old clients only provide an exercise id. That is sufficient for a
+    /// legacy workout or a single item, never for two distinct targets.
+    fn selected_order(
+        tx: &Transaction,
+        workout: &str,
+        exercise: &str,
+        item: Option<&str>,
+    ) -> Result<Option<u32>, Error> {
+        let orders: Vec<(u32, Option<String>)> = tx
+            .prepare(
+                "SELECT DISTINCT s.exercise_order, a.item_id
+             FROM workout_sets s LEFT JOIN programme_actuals a
+               ON a.workout_id = s.workout_id AND a.exercise_order = s.exercise_order
+                 AND a.deleted_at IS NULL
+             WHERE s.workout_id = ?1 AND s.exercise_id = ?2 AND s.deleted_at IS NULL
+               AND (?3 IS NULL OR a.item_id = ?3)",
+            )?
+            .query_map(params![workout, exercise, item], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })?
+            .collect::<Result<_, _>>()?;
+        if item.is_some() && orders.is_empty() {
+            return Err(Error::NotFound("programme item in this workout"));
+        }
+        if orders.iter().all(|(_, id)| id.is_none()) {
+            return Ok(None); // Preserve old duplicate-exercise behaviour.
+        }
+        match orders.as_slice() {
+            [(order, _)] => Ok(Some(*order)),
+            _ => Err(Error::Invalid(
+                "This exercise appears more than once. Choose a programme item.".into(),
+            )),
+        }
+    }
+
+    pub fn add_set_for_item(
+        &mut self,
+        workout_id: &str,
+        exercise_id: &str,
+        item_id: Option<&str>,
+        warmup: bool,
+        source: Source,
+    ) -> Result<String, Error> {
         let tx = self.conn.transaction()?;
         Self::workout_open(&tx, workout_id)?;
+        let selected = Self::selected_order(&tx, workout_id, exercise_id, item_id)?;
         #[allow(clippy::type_complexity)]
         let prev: Option<(u32, u32, String, Option<f64>, Option<u32>, Option<u32>)> = tx
             .query_row(
                 "SELECT exercise_order, set_index, target_text, weight_kg, reps, duration_s FROM workout_sets
-                 WHERE workout_id = ?1 AND exercise_id = ?2 AND deleted_at IS NULL ORDER BY set_index DESC LIMIT 1",
-                params![workout_id, exercise_id],
+                 WHERE workout_id = ?1 AND exercise_id = ?2 AND deleted_at IS NULL
+                   AND (?3 IS NULL OR exercise_order = ?3) ORDER BY set_index DESC LIMIT 1",
+                params![workout_id, exercise_id, selected],
                 |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)),
             )
             .optional()?;
@@ -298,6 +525,7 @@ impl Db {
         validate_set(input)?;
         let now = now_utc();
         let tx = self.conn.transaction()?;
+        Self::set_editable(&tx, set_id)?;
         let done_at: Option<String> = if input.done {
             Some(
                 tx.query_row(
@@ -327,6 +555,7 @@ impl Db {
     pub fn delete_set(&mut self, set_id: &str, source: Source) -> Result<(), Error> {
         let now = now_utc();
         let tx = self.conn.transaction()?;
+        Self::set_editable(&tx, set_id)?;
         if tx.execute("UPDATE workout_sets SET deleted_at = ?2, updated_at = ?2 WHERE id = ?1 AND deleted_at IS NULL", params![set_id, now])? == 0 {
             return Err(Error::NotFound("set"));
         }
@@ -341,11 +570,23 @@ impl Db {
         exercise_id: &str,
         source: Source,
     ) -> Result<(), Error> {
+        self.remove_workout_item(workout_id, exercise_id, None, source)
+    }
+
+    pub fn remove_workout_item(
+        &mut self,
+        workout_id: &str,
+        exercise_id: &str,
+        item_id: Option<&str>,
+        source: Source,
+    ) -> Result<(), Error> {
         let now = now_utc();
         let tx = self.conn.transaction()?;
+        Self::workout_open(&tx, workout_id)?;
+        let selected = Self::selected_order(&tx, workout_id, exercise_id, item_id)?;
         let ids: Vec<String> = tx
-            .prepare("SELECT id FROM workout_sets WHERE workout_id = ?1 AND exercise_id = ?2 AND deleted_at IS NULL")?
-            .query_map(params![workout_id, exercise_id], |r| r.get(0))?
+            .prepare("SELECT id FROM workout_sets WHERE workout_id = ?1 AND exercise_id = ?2 AND deleted_at IS NULL AND (?3 IS NULL OR exercise_order = ?3)")?
+            .query_map(params![workout_id, exercise_id, selected], |r| r.get(0))?
             .collect::<Result<_, _>>()?;
         for id in &ids {
             tx.execute(
@@ -370,6 +611,7 @@ impl Db {
         let ts = now_utc();
         let ended = now.to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
         let tx = self.conn.transaction()?;
+        Self::workout_open(&tx, id)?;
         let started: String = tx
             .query_row("SELECT started_at FROM workouts WHERE id = ?1 AND deleted_at IS NULL AND source = 'manual'", [id], |r| r.get(0))
             .optional()?
@@ -428,6 +670,7 @@ impl Db {
             return Err(Error::Invalid("Duration must be 1-600 minutes.".into()));
         }
         let tx = self.conn.transaction()?;
+        Self::workout_open(&tx, id)?;
         let n = tx.execute(
             "UPDATE workouts SET duration_s = ?2, updated_at = ?3 WHERE id = ?1 AND deleted_at IS NULL AND source = 'manual' AND ended_at IS NOT NULL",
             params![id, i64::from(minutes) * 60, now_utc()],
@@ -448,6 +691,19 @@ impl Db {
             return Err(Error::NotFound("workout"));
         }
         log_change(&tx, "workouts", id, Op::Delete, source)?;
+        let actuals: Vec<String> = tx
+            .prepare(
+                "SELECT id FROM programme_actuals WHERE workout_id = ?1 AND deleted_at IS NULL",
+            )?
+            .query_map([id], |r| r.get(0))?
+            .collect::<Result<_, _>>()?;
+        for actual in actuals {
+            tx.execute(
+                "UPDATE programme_actuals SET deleted_at = ?2, updated_at = ?2 WHERE id = ?1",
+                params![actual, ts],
+            )?;
+            log_change(&tx, "programme_actuals", &actual, Op::Delete, source)?;
+        }
         for (sql, entity) in [
             (
                 "SELECT id FROM scheduled_sessions WHERE workout_id = ?1 AND deleted_at IS NULL",
@@ -481,8 +737,10 @@ impl Db {
     fn set_rows(&self, workout_id: &str) -> Result<Vec<SetRow>, Error> {
         let mut st = self.conn.prepare(
             "SELECT s.id, s.exercise_id, e.name, s.exercise_order, s.set_index, s.target_text, s.weight_kg, s.reps, s.duration_s, s.rpe,
-                    s.is_warmup, s.done_at IS NOT NULL
+                    s.is_warmup, s.done_at IS NOT NULL, a.item_id, a.instance_id, a.occurrence, a.comparison, a.result, a.detail_json
              FROM workout_sets s JOIN exercises e ON e.id = s.exercise_id
+             LEFT JOIN programme_actuals a ON a.workout_id = s.workout_id
+               AND a.exercise_order = s.exercise_order AND a.deleted_at IS NULL
              WHERE s.workout_id = ?1 AND s.deleted_at IS NULL ORDER BY s.exercise_order, s.set_index",
         )?;
         let v = st
@@ -494,6 +752,17 @@ impl Db {
                     order: r.get(3)?,
                     set_index: r.get(4)?,
                     target: r.get(5)?,
+                    programme: match r.get::<_, Option<String>>(12)? {
+                        Some(item) => Some(ProgrammeKey {
+                            item,
+                            instance: r.get(13)?,
+                            occurrence: r.get(14)?,
+                            comparison: r.get(15)?,
+                        }),
+                        None => None,
+                    },
+                    result: r.get(16)?,
+                    detail: r.get(17)?,
                     input: SetInput {
                         weight_kg: r.get(6)?,
                         reps: r.get(7)?,
@@ -614,7 +883,8 @@ impl Db {
             .conn
             .query_row(
                 "SELECT w.local_date, w.started_at, w.ended_at, w.source, w.activity_type, w.duration_s, w.avg_hr, w.max_hr, w.steps,
-                        w.kcal, w.merged_into, d.name
+                        w.kcal, w.merged_into,
+                        CASE WHEN d.program_id GLOB 'pg-*' THEN w.activity_type ELSE d.name END
                  FROM workouts w LEFT JOIN program_days d ON d.id = w.program_day_id WHERE w.id = ?1 AND w.deleted_at IS NULL",
                 [id],
                 |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?, r.get(8)?, r.get(9)?, r.get(10)?, r.get(11)?)),
@@ -709,20 +979,34 @@ impl Db {
                 .last()
                 .is_none_or(|e| e.exercise_id != r.exercise_id || e.order != r.order)
             {
-                let last_time = self
-                    .top_set(&r.exercise_id, Some(id))?
-                    .map(|s| format!("last time: {}", fmt_set(&s)))
-                    .filter(|s| s != "last time: ");
+                let last_time = match &r.programme {
+                    Some(key) => self.comparable_set(key)?,
+                    None => self.top_set(&r.exercise_id, Some(id))?,
+                }
+                .map(|s| format!("last time: {}", fmt_set(&s)))
+                .filter(|s| s != "last time: ");
                 let (primary, secondary) = match self.exercise(&r.exercise_id) {
                     Ok(e) => (e.primary, e.secondary),
                     Err(Error::NotFound(_)) => Default::default(),
                     Err(e) => return Err(e),
                 };
+                let work = r
+                    .detail
+                    .as_deref()
+                    .map(|s| {
+                        serde_json::from_str::<GuidanceSnapshot>(s)
+                            .map(|snapshot| snapshot.work)
+                            .map_err(|_| Error::Corrupt("programme guidance".into()))
+                    })
+                    .transpose()?;
                 exercises.push(WorkoutExercise {
+                    item_id: r.programme.map(|key| key.item),
+                    guidance: work.as_ref().map(|w| w.cue),
+                    result: r.result,
                     primary,
                     secondary,
                     exercise_id: r.exercise_id.clone(),
-                    name: r.name.clone(),
+                    name: work.map_or_else(|| r.name.clone(), |w| w.name),
                     order: r.order,
                     target: r.target.clone(),
                     last_time,

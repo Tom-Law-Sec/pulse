@@ -10,6 +10,7 @@ mod hub_cmd;
 mod news_cmd;
 mod notes_cmd;
 mod nutrition_cmd;
+mod programme_cmd;
 mod voice_cmd;
 mod workouts_cmd;
 // Called only through JNI on Android.
@@ -201,6 +202,7 @@ pub fn run() {
             app.manage(finance_cmd::ImportState::default());
             app.manage(nutrition_cmd::OffState::default());
             app.manage(workouts_cmd::GbState::default());
+            app.manage(programme_cmd::ProgrammeFile::default());
             app.manage(workouts_cmd::GbAutoState::default());
             app.manage(workouts_cmd::MediaState::default());
             app.manage(calendar_cmd::SyncState::default());
@@ -329,6 +331,12 @@ pub fn run() {
             workouts_cmd::exercise_get,
             workouts_cmd::exercise_create,
             workouts_cmd::program_parse,
+            programme_cmd::program_file_pick,
+            programme_cmd::program_file_preview,
+            programme_cmd::program_file_confirm,
+            programme_cmd::program_file_cancel,
+            programme_cmd::programme_status,
+            programme_cmd::programme_result,
             workouts_cmd::program_save,
             workouts_cmd::programs_list,
             workouts_cmd::program_get,

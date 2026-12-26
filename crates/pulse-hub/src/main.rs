@@ -45,8 +45,18 @@ fn fail(msg: impl std::fmt::Display) -> ! {
     std::process::exit(1)
 }
 
+fn main() {
+    if std::env::args_os()
+        .nth(1)
+        .is_some_and(|arg| arg == "--pdf-worker")
+    {
+        std::process::exit(pulse_hub::files::pdf_worker());
+    }
+    run();
+}
+
 #[tokio::main]
-async fn main() {
+async fn run() {
     let mut args = std::env::args().skip(1);
     let cmd = args.next().unwrap_or_else(|| usage());
     // Check the command before touching the disk, so `--help` or a typo creates nothing.
@@ -159,6 +169,9 @@ async fn main() {
             let mut hub = Hub::new(db, store())
                 .unwrap_or_else(|e| fail(e))
                 .with_files(p.hub_db(), p.store())
+                .with_pdf_worker(
+                    std::env::current_exe().unwrap_or_else(|_| fail("Cannot locate pulse-hub")),
+                )
                 .with_ops(execd, stop_flag)
                 .with_auto_approve(auto_approve);
             if let Some(q) = quiet {

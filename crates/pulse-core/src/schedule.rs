@@ -6,13 +6,18 @@
 //! - Rotate mode: program days in order, one per training weekday counted from the start date,
 //!   wrapping round. Calendar-based, so it needs no stored state; a skipped session does not
 //!   shift later ones.
+//! - Sequence mode: rotate through all weeks once, then optionally repeat only a suffix.
+//!   The original calendar date identifies the occurrence even after a move.
 //! - A moved session vanishes from its original date and appears on the new one.
 //! - Dates only (`NaiveDate`): DST and time zones can't move a session.
 
 use crate::db::{Op, log_change, new_id, now_utc};
 use crate::{Db, Error, Source};
 use chrono::{Datelike, NaiveDate};
-use pulse_types::{ScheduleInput, ScheduleMode, ScheduledSession, SessionStatus, WorkoutSchedule};
+use pulse_types::{
+    ProgrammePosition, ScheduleInput, ScheduleMode, ScheduledSession, SessionStatus,
+    WorkoutSchedule,
+};
 use rusqlite::{OptionalExtension, params};
 
 fn iso_weekday(d: NaiveDate) -> u8 {
@@ -27,14 +32,53 @@ fn training_days_through(weekdays: &[u8], start: NaiveDate, date: NaiveDate) -> 
     let days = (date - start).num_days() + 1;
     let full_weeks = days / 7;
     let mut n = full_weeks * weekdays.len() as i64;
-    let mut d = start + chrono::Duration::days(full_weeks * 7);
-    while d <= date {
-        if weekdays.contains(&iso_weekday(d)) {
+    // At most six partial-week days. Avoid stepping beyond NaiveDate::MAX.
+    for offset in 0..(days % 7) as u8 {
+        let day = (iso_weekday(start) - 1 + offset) % 7 + 1;
+        if weekdays.contains(&day) {
             n += 1;
         }
-        d += chrono::Duration::days(1);
     }
     n
+}
+
+/// Absolute week and template week are distinct. Cycle 1 includes the first
+/// pass over the tail. This also applies on rest days, for the Today view.
+pub(crate) fn programme_position(
+    s: &WorkoutSchedule,
+    date: NaiveDate,
+) -> Option<ProgrammePosition> {
+    let ScheduleMode::Sequence {
+        weekdays,
+        order,
+        repeat_from_week,
+    } = &s.mode
+    else {
+        return None;
+    };
+    if date < s.start_date
+        || s.end_date.is_some_and(|e| date > e)
+        || weekdays.is_empty()
+        || order.is_empty()
+        || !order.len().is_multiple_of(weekdays.len())
+    {
+        return None;
+    }
+    let weeks = u32::try_from(order.len() / weekdays.len()).ok()?;
+    let week = ((date - s.start_date).num_days() / 7) as u32 + 1;
+    let (template_week, cycle) = if week <= weeks {
+        (week, 1)
+    } else {
+        let start = repeat_from_week.filter(|w| (1..=weeks).contains(w))?;
+        let tail = weeks - start + 1;
+        (start + (week - start) % tail, 1 + (week - start) / tail)
+    };
+    Some(ProgrammePosition {
+        week,
+        template_week,
+        cycle,
+        weeks,
+    })
 }
 
 /// The program day planned for `date`, if any. Pure.
@@ -53,6 +97,19 @@ pub fn planned_day(s: &WorkoutSchedule, date: NaiveDate) -> Option<String> {
             }
             let n = training_days_through(weekdays, s.start_date, date) - 1;
             Some(order[(n as usize) % order.len()].clone())
+        }
+        ScheduleMode::Sequence {
+            weekdays, order, ..
+        } => {
+            if !weekdays.contains(&wd) {
+                return None;
+            }
+            let pos = programme_position(s, date)?;
+            let slot =
+                (training_days_through(weekdays, s.start_date, date) - 1) as usize % weekdays.len();
+            order
+                .get((pos.template_week - 1) as usize * weekdays.len() + slot)
+                .cloned()
         }
     }
 }
@@ -85,6 +142,30 @@ pub fn validate_schedule(input: &ScheduleInput, day_ids: &[String]) -> Result<()
                 return Err(Error::Invalid("Pick the program days to rotate.".into()));
             }
         }
+        ScheduleMode::Sequence {
+            weekdays,
+            order,
+            repeat_from_week,
+        } => {
+            let available: std::collections::HashSet<_> = day_ids.iter().collect();
+            if weekdays.is_empty()
+                || weekdays.iter().any(bad_wd)
+                || weekdays.first() != Some(&iso_weekday(input.start_date))
+                || weekdays
+                    .iter()
+                    .enumerate()
+                    .any(|(i, day)| weekdays[..i].contains(day))
+                || order.is_empty()
+                || !order.len().is_multiple_of(weekdays.len())
+                || order.iter().any(|id| !available.contains(id))
+                || repeat_from_week
+                    .is_some_and(|w| w == 0 || w as usize > order.len() / weekdays.len())
+            {
+                return Err(Error::Invalid(
+                    "Invalid programme weeks, weekdays or repeating tail.".into(),
+                ));
+            }
+        }
     }
     if input.end_date.is_some_and(|e| e < input.start_date) {
         return Err(Error::Invalid(
@@ -95,6 +176,19 @@ pub fn validate_schedule(input: &ScheduleInput, day_ids: &[String]) -> Result<()
 }
 
 impl Db {
+    pub(crate) fn imported_instance(&self, day_id: &str) -> Result<Option<String>, Error> {
+        let id: String = self
+            .conn
+            .query_row(
+                "SELECT program_id FROM program_days WHERE id = ?1 AND deleted_at IS NULL",
+                [day_id],
+                |r| r.get(0),
+            )
+            .optional()?
+            .ok_or(Error::NotFound("program day"))?;
+        Ok(id.starts_with("pg-").then_some(id))
+    }
+
     /// Replaces the program's schedule (one live schedule per program). Stored overrides of the
     /// old schedule that were started or done stay, since they point at real workouts.
     pub fn set_schedule(
@@ -102,6 +196,13 @@ impl Db {
         input: &ScheduleInput,
         source: Source,
     ) -> Result<WorkoutSchedule, Error> {
+        if input.program_id.starts_with("pg-")
+            || matches!(input.mode, ScheduleMode::Sequence { .. })
+        {
+            return Err(Error::Invalid(
+                "Use the programme importer to change this schedule.".into(),
+            ));
+        }
         let day_ids: Vec<String> = self
             .conn
             .prepare("SELECT id FROM program_days WHERE program_id = ?1 AND deleted_at IS NULL")?
@@ -129,7 +230,7 @@ impl Db {
         let id = new_id();
         let mode = match input.mode {
             ScheduleMode::Weekdays { .. } => "weekdays",
-            ScheduleMode::Rotate { .. } => "rotate",
+            ScheduleMode::Rotate { .. } | ScheduleMode::Sequence { .. } => "rotate",
         };
         tx.execute(
             "INSERT INTO workout_schedule (id, program_id, mode, mapping_json, start_date, end_date, created_at, updated_at)
@@ -154,7 +255,7 @@ impl Db {
             .find(|s| s.program_id == program_id))
     }
 
-    fn live_schedules(&self) -> Result<Vec<WorkoutSchedule>, Error> {
+    pub(crate) fn live_schedules(&self) -> Result<Vec<WorkoutSchedule>, Error> {
         let mut st = self.conn.prepare(
             "SELECT s.id, s.program_id, s.mapping_json, s.start_date, s.end_date FROM workout_schedule s
              JOIN programs p ON p.id = s.program_id AND p.deleted_at IS NULL
@@ -201,8 +302,9 @@ impl Db {
     /// Sessions on `date`: derived ones not overridden, plus stored rows that now sit on `date`.
     pub fn sessions_on(&self, date: NaiveDate) -> Result<Vec<ScheduledSession>, Error> {
         let mut out = Vec::new();
-        for s in self.live_schedules()? {
-            let Some(day_id) = planned_day(&s, date) else {
+        let schedules = self.live_schedules()?;
+        for s in &schedules {
+            let Some(day_id) = planned_day(s, date) else {
                 continue;
             };
             let overridden: bool = self.conn.query_row(
@@ -218,6 +320,7 @@ impl Db {
                 id: None,
                 schedule_id: Some(s.id.clone()),
                 original_date: Some(date),
+                programme: programme_position(s, date),
                 local_date: date,
                 program_name,
                 day_id,
@@ -241,8 +344,31 @@ impl Db {
             .query_map([date], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)))?
             .collect::<Result<_, _>>()?;
         for (id, schedule_id, original_date, day_id, status, workout_id) in stored {
-            let (program_name, day_name, exercise_count, cardio) = self.day_info(&day_id)?;
+            let (program_name, mut day_name, mut exercise_count, cardio) =
+                self.day_info(&day_id)?;
+            // A reimport can revise the template for future occurrences.
+            // Already-started sessions retain the original title and targets.
+            if let Some(workout) = &workout_id
+                && let Some((title, count)) = self
+                    .conn
+                    .query_row(
+                        "SELECT w.activity_type, count(*) FROM workouts w
+                     JOIN programme_actuals a ON a.workout_id = w.id AND a.deleted_at IS NULL
+                     WHERE w.id = ?1 GROUP BY w.id",
+                        [workout],
+                        |r| Ok((r.get(0)?, r.get::<_, i64>(1)? as usize)),
+                    )
+                    .optional()?
+            {
+                day_name = title;
+                exercise_count = count;
+            }
+            let programme = schedule_id.as_ref().and_then(|sid| {
+                let schedule = schedules.iter().find(|s| &s.id == sid)?;
+                programme_position(schedule, original_date?)
+            });
             out.push(ScheduledSession {
+                programme,
                 id: Some(id),
                 schedule_id,
                 original_date,
@@ -260,6 +386,24 @@ impl Db {
         Ok(out)
     }
 
+    /// Resolve from the database, never from a caller's editable status, day
+    /// or workout link. A second Start with the same derived occurrence can
+    /// resume the first workout even when its caller has not yet refreshed.
+    pub(crate) fn current_session(
+        &self,
+        given: &ScheduledSession,
+    ) -> Result<ScheduledSession, Error> {
+        self.sessions_on(given.local_date)?
+            .into_iter()
+            .find(|live| {
+                given.day_id == live.day_id
+                    && given.schedule_id == live.schedule_id
+                    && given.original_date == live.original_date
+                    && (given.id == live.id || (given.id.is_none() && given.schedule_id.is_some()))
+            })
+            .ok_or_else(|| Error::Invalid("This session changed. Refresh the schedule.".into()))
+    }
+
     /// Stores (or updates) the override row for a session. Returns its id.
     pub(crate) fn upsert_session(
         tx: &rusqlite::Transaction,
@@ -272,7 +416,7 @@ impl Db {
         let now = now_utc();
         if let Some(id) = &s.id {
             let n = tx.execute(
-                "UPDATE scheduled_sessions SET local_date = ?2, status = ?3, workout_id = ?4, updated_at = ?5 WHERE id = ?1 AND deleted_at IS NULL",
+                "UPDATE scheduled_sessions SET local_date = ?2, status = ?3, workout_id = ?4, updated_at = ?5 WHERE id = ?1 AND deleted_at IS NULL AND workout_id IS NULL",
                 params![id, local_date, status.as_str(), workout_id, now],
             )?;
             if n == 0 {
@@ -292,6 +436,7 @@ impl Db {
     }
 
     pub fn skip_session(&mut self, s: &ScheduledSession, source: Source) -> Result<(), Error> {
+        let s = &self.current_session(s)?;
         if s.workout_id.is_some() {
             return Err(Error::Invalid(
                 "This session has a logged workout. Delete the workout first.".into(),
@@ -305,6 +450,12 @@ impl Db {
 
     /// Puts a skipped session back to Scheduled.
     pub fn unskip_session(&mut self, s: &ScheduledSession, source: Source) -> Result<(), Error> {
+        let s = &self.current_session(s)?;
+        if s.status != SessionStatus::Skipped {
+            return Err(Error::Invalid(
+                "Only skipped sessions can be restored.".into(),
+            ));
+        }
         let tx = self.conn.transaction()?;
         Self::upsert_session(&tx, s, s.local_date, SessionStatus::Scheduled, None, source)?;
         tx.commit()?;
@@ -317,6 +468,7 @@ impl Db {
         to: NaiveDate,
         source: Source,
     ) -> Result<(), Error> {
+        let s = &self.current_session(s)?;
         if s.workout_id.is_some() {
             return Err(Error::Invalid("A started session can't be moved.".into()));
         }
@@ -333,11 +485,17 @@ impl Db {
         date: NaiveDate,
         source: Source,
     ) -> Result<(), Error> {
+        if self.imported_instance(day_id)?.is_some() {
+            return Err(Error::Invalid(
+                "Move an existing programme occurrence instead.".into(),
+            ));
+        }
         let (program_name, day_name, exercise_count, cardio) = self.day_info(day_id)?;
         let s = ScheduledSession {
             id: None,
             schedule_id: None,
             original_date: None,
+            programme: None,
             local_date: date,
             program_name,
             day_id: day_id.to_string(),

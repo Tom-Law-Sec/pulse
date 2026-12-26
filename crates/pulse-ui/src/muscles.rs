@@ -105,6 +105,9 @@ pub fn report(rows: &[WorkoutExercise]) -> Option<impl IntoView + use<>> {
 #[test]
 fn secondary_yields_to_primary_and_warmups_do_not_count() {
     let mut e = WorkoutExercise {
+        item_id: None,
+        guidance: None,
+        result: None,
         exercise_id: "a".into(),
         name: String::new(),
         order: 0,

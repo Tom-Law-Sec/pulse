@@ -455,6 +455,8 @@ button.card:active { background: var(--surface-2); }
 .wd-name { font-size: var(--fs-xs); font-weight: var(--fw-medium); }
 .wd-day { font-size: var(--fs-xs); line-height: 1.2; text-align: center; overflow-wrap: anywhere; }
 .exercise { display: flex; flex-direction: column; gap: var(--sp-2); }
+.exercise > .row-wrap { gap: var(--sp-3); }
+.exercise > .row-wrap .btn { flex: 1 1 7rem; border-color: var(--border); background: var(--surface-2); padding-inline: var(--sp-2); color: var(--text); }
 .last-time { color: var(--text-muted); font-family: var(--font-mono); font-size: var(--fs-sm); }
 .sets { display: flex; flex-direction: column; gap: var(--sp-2); }
 .set { display: flex; align-items: center; gap: var(--sp-2); }
@@ -761,6 +763,30 @@ button.gday-hour:active {background:var(--accent-soft)}
 .week-day.done { border-color: var(--accent); background: var(--accent); color: #141415; }
 .week-day.today { outline: 2px solid var(--control-border); outline-offset: 2px; }
 .training .btn { width: 100%; margin-top: var(--sp-3); }
+.training .session .btn { width: auto; margin: 0; }
+/* The heading already shows today's week. A moved session may come from another week. */
+.training .session .programme-cycle:not(:has(+ .row-sub)) { display: none; }
+.programme, .programme-link, .programme-match, .programme-day { overflow-wrap: anywhere; min-width: 0; }
+.programme-link { display: grid; width: 100%; min-height: var(--touch); text-align: left; background: none; border: 0; padding: 0; }
+.programme-cycle { display: block; color: var(--accent-text); font-size: var(--fs-sm); font-variant-numeric: tabular-nums; margin-block: var(--sp-1); }
+.programme-weeks.field { display: grid; grid-template-columns: var(--touch) minmax(0, 1fr) var(--touch); gap: var(--sp-2); }
+.programme-weeks button { background: var(--surface-1); border: 1px solid var(--border); border-radius: var(--r-md); font-size: var(--fs-xl); min-height: var(--touch); }
+.programme-weeks button:disabled { opacity: .4; }
+.programme-weeks select { min-width: 0; text-align: center; }
+.programme .list { margin: 0; padding: 0; }
+.programme .programme-matches { display: block; }
+.programme-matches[open] { max-height: min(22rem, 50dvh); overflow-y: auto; }
+.programme-matches[open] summary { position: sticky; top: 0; background: var(--surface-1); }
+.programme-day + .programme-day, .programme-match { border-top: 1px solid var(--border); }
+.programme-match, .programme-day summary, .programme-matches summary { padding: var(--sp-3) var(--sp-4); }
+.programme summary { display: list-item; list-style-position: inside; cursor: pointer; min-height: var(--touch); color: var(--accent-text); }
+.programme-day summary strong, .programme-match .row-sub { display: block; }
+.programme-day summary strong { color: var(--text); margin-top: var(--sp-1); }
+.programme-day .plan-list { margin: 0 var(--sp-4) var(--sp-4); }
+.programme .plan-list li + li { margin-top: var(--sp-2); }
+.programme-targets summary { padding-block: var(--sp-3); font-size: var(--fs-sm); }
+.programme strong { font-weight: var(--fw-medium); }
+.set .seconds-step::after { content: "sec"; }
 
 /* Notes and Calendar controls. */
 .search-row { display: flex; gap: var(--sp-2); align-items: center; }

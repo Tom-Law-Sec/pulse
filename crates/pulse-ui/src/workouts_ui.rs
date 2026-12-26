@@ -9,13 +9,15 @@ use crate::components::{
 use crate::habits_ui::{Ctx, Toast, use_ctx};
 use crate::ipc;
 use crate::nav::{Nav, Screen, use_nav};
-use chrono::{Local, NaiveDate};
+use crate::programme_ui::{ProgrammeDays, position, repeat_label};
+use chrono::{Datelike, Local, NaiveDate};
 use leptos::prelude::*;
 use leptos::task::spawn_local;
+use pulse_types::ProgrammeGuidance;
 use pulse_types::{
     Exercise, ExerciseFilter, ExerciseSummary, Feel, GbPreview, GbResult, HealthDay, ImportBatch,
-    ParsedProgram, Program, ProgramInput, ScheduleMode, ScheduledSession, SessionStatus,
-    WorkoutDetail, WorkoutExercise, WorkoutSchedule, WorkoutSet, WorkoutSummary,
+    ParsedProgram, Program, ProgramInput, ProgrammeStatus, ScheduleMode, ScheduledSession,
+    SessionStatus, WorkoutDetail, WorkoutExercise, WorkoutSchedule, WorkoutSet, WorkoutSummary,
 };
 use serde_json::json;
 
@@ -264,6 +266,7 @@ fn session_card(
                 <span class="status-pill" class:live=status == SessionStatus::InProgress class:ok=status == SessionStatus::Done>{status.label()}</span>
             </div>
             <p class="row-sub">{sub}</p>
+            {s.programme.map(|p| view! { <p class="programme-cycle">{position(p)}</p> })}
             {moved.map(|m| view! { <p class="row-sub">{m}</p> })}
             <div class="row-wrap">
                 {match status {
@@ -278,7 +281,9 @@ fn session_card(
                     SessionStatus::Skipped => view! {
                         <Button variant=Variant::Ghost on_click=Callback::new(skip)>"Undo skip"</Button>
                     }.into_any(),
-                    SessionStatus::Done => ().into_any(),
+                    SessionStatus::Done => s.workout_id.map(|id| view! {
+                        <Button variant=Variant::Secondary on_click=Callback::new(move |_| nav.push(Screen::Workout(id.clone())))>"View results"</Button>
+                    }).into_any(),
                 }}
             </div>
         </div>
@@ -351,16 +356,20 @@ pub fn WorkoutsScreen() -> impl IntoView {
         <div class="stack-lg">
             <ThisWeek/>
             <section class="section">
-                <h3 class="section-title">"Programs"</h3>
+                <h3 class="section-title">"Programmes"</h3>
+                <div class="list">
+                    <ListRow title="Import programme".into() subtitle="Review dates, targets and exercise matches from JSON".into() icon=icondata::LuFileUp chevron=true
+                        on_click=Callback::new(move |_| nav.push(Screen::ProgrammeImport))/>
+                </div>
                 {move || match programs.get() {
                     None => view! { <Loading rows=2/> }.into_any(),
                     Some(Err(e)) => view! { <ErrorState message=e/> }.into_any(),
-                    Some(Ok(p)) if p.is_empty() => view! { <p class="muted t-sm">"No programs yet."</p> }.into_any(),
+                    Some(Ok(p)) if p.is_empty() => ().into_any(),
                     Some(Ok(p)) => view! {
                         <div class="list">
                             {p.into_iter().map(|p| {
                                 let id = p.id.clone();
-                                let sub = format!("{} days · {}", p.days.len(), schedule_text(&p));
+                                let sub = format!("{} sessions · {}", p.days.len(), schedule_text(&p));
                                 view! { <ListRow title=p.name subtitle=sub chevron=true on_click=Callback::new(move |_| nav.push(Screen::Program(id.clone())))/> }
                             }).collect_view()}
                         </div>
@@ -388,7 +397,7 @@ pub fn WorkoutsScreen() -> impl IntoView {
                 {move ||chat.paired().then(||view!{
                     <ListRow title="Plan with Wren".into() subtitle="Set goals, training days and equipment".into() icon=icondata::LuSparkles chevron=true
                         on_click=Callback::new(move |_|{
-                            chat.send("Help me build a workout programme. Ask about my goals, constraints, equipment and schedule first. Check my workout history and use exercises from my library. Give me a plan I can preview in Pulse, formatted like Day A – Upper followed by numbered exercises such as 1. Bench press 3x5. Do not schedule anything without asking.".into(),||());
+                            chat.send("Help me plan my training. If I attach a Pulse programme JSON, ask for my local start date, then preview it with workouts.import_program using the attachment file ID. Otherwise ask about my goals, constraints, equipment and schedule, check my history and use my exercise library. Wait for my confirmation before saving or scheduling.".into(),||());
                             nav.tab(Screen::Chat);
                         })/>
                 })}
@@ -403,30 +412,48 @@ pub fn WorkoutsScreen() -> impl IntoView {
     }
 }
 
+/// A Saturday programme spans the calendar-week boundary. Keep all four sessions
+/// together. Legacy plans and conflicting programme anchors use the calendar week.
+fn training_week_start(date: NaiveDate, plans: &[ProgrammeStatus]) -> NaiveDate {
+    let mut weekdays = plans
+        .iter()
+        .filter(|p| p.position.is_some())
+        .map(|p| p.start_date.weekday());
+    let first = weekdays
+        .next()
+        .filter(|first| weekdays.all(|w| w == *first))
+        .unwrap_or(chrono::Weekday::Mon);
+    date.week(first).first_day()
+}
+
 /// Today's session with Start or Resume (or when the next one is), then this week at a glance.
 #[component]
 fn ThisWeek() -> impl IntoView {
     let ctx = use_ctx();
     let nav = use_nav();
+    let move_open = RwSignal::new(None::<ScheduledSession>);
     let data = LocalResource::new(move || {
         ctx.refresh.track();
         async move {
             let today = Local::now().date_naive();
-            let monday = today.week(chrono::Weekday::Mon).first_day();
+            let programmes =
+                ipc::call::<_, Vec<ProgrammeStatus>>("programme_status", &json!({ "date": today }))
+                    .await?;
+            let week_start = training_week_start(today, &programmes);
             // This week for the strip, and a week ahead for "next session".
             let mut days = Vec::new();
-            let mut d = monday;
+            let mut d = week_start;
             while d <= today + chrono::Duration::days(7) {
                 let h = ipc::call::<_, HealthDay>("health_day", &json!({ "date": d })).await?;
                 days.push((d, h.sessions));
                 d += chrono::Duration::days(1);
             }
             let history = ipc::call0::<Vec<WorkoutSummary>>("workout_history").await?;
-            Ok::<_, String>((today, monday, days, history))
+            Ok::<_, String>((today, week_start, days, history, programmes))
         }
     });
     move || {
-        let (today, monday, days, history) = match data.get() {
+        let (today, week_start, days, history, programmes) = match data.get() {
             None => return view! { <Loading rows=2/> }.into_any(),
             Some(Err(e)) => return view! { <ErrorState message=e/> }.into_any(),
             Some(Ok(v)) => v,
@@ -447,7 +474,51 @@ fn ThisWeek() -> impl IntoView {
             .iter()
             .find(|s| s.status != SessionStatus::Done)
             .cloned();
-        let card = if let Some(s) = open {
+        let card = if !programmes.is_empty() {
+            let today_sessions = days
+                .iter()
+                .find(|(date, _)| *date == today)
+                .map(|(_, ss)| ss.clone())
+                .unwrap_or_default();
+            let heading = if todays.is_empty() {
+                "Today · Rest day"
+            } else if open.is_none() {
+                "Today · Done"
+            } else {
+                "Today"
+            };
+            view! {
+                <h2>{heading}</h2>
+                <div class="stack">
+                    {programmes.into_iter().map(|plan| {
+                        let label = match plan.position {
+                            Some(p) => position(p),
+                            None if today < plan.start_date => format!("Starts {}", plan.start_date.format("%a %-d %b")),
+                            None => "Programme complete".into(),
+                        };
+                        let id = plan.instance_id;
+                        view! {
+                            <div class="programme">
+                                <button type="button" class="programme-link" on:click=move |_| nav.push(Screen::Program(id.clone()))>
+                                    <strong>{plan.name}</strong>
+                                    <span class="programme-cycle">{label}</span>
+                                </button>
+                                {plan.next.map(|next| {
+                                    let when = if next.local_date == today { "Today".into() } else { next.local_date.format("%a %-d %b").to_string() };
+                                    view!{
+                                        <details class="programme-targets">
+                                            <summary>{format!("{} · {when} · Targets", next.day_name)}</summary>
+                                            <ol class="plan-list t-sm">{plan.targets.into_iter().map(|t|view!{ <li>{t}</li> }).collect_view()}</ol>
+                                        </details>
+                                    }
+                                })}
+                            </div>
+                        }
+                    }).collect_view()}
+                    {today_sessions.into_iter().map(|s| session_card(s, ctx, nav, move_open)).collect_view()}
+                </div>
+            }.into_any()
+        } else if let Some(s) = open {
             let label = if s.status == SessionStatus::InProgress {
                 "Resume workout"
             } else {
@@ -487,7 +558,7 @@ fn ThisWeek() -> impl IntoView {
         let (mut planned, mut done) = (0, 0);
         let strip = (0..7)
             .map(|i| {
-                let d = monday + chrono::Duration::days(i);
+                let d = week_start + chrono::Duration::days(i);
                 let sessions = on(d);
                 let did = done_on(d) || sessions.iter().any(|s| s.status == SessionStatus::Done);
                 planned += usize::from(did || !sessions.is_empty());
@@ -512,6 +583,7 @@ fn ThisWeek() -> impl IntoView {
         let load = display_load(recent.iter().map(|w| w.volume_kg).sum());
         view! {
             <section class="card training">{card}</section>
+            <MoveSheet session=move_open/>
             <section class="card">
                 <div class="section-head"><h3 class="card-title">"This week"</h3><span class="mono">{(planned > 0).then(|| format!("{done} of {planned} done"))}</span></div>
                 <div class="week-strip">{strip}</div>
@@ -537,6 +609,18 @@ fn schedule_text(p: &Program) -> String {
             "rotating on {}",
             weekdays.iter().map(wd).collect::<Vec<_>>().join(", ")
         ),
+        ScheduleMode::Sequence {
+            weekdays,
+            order,
+            repeat_from_week,
+        } => {
+            let weeks = (order.len() / weekdays.len().max(1)) as u32;
+            format!(
+                "{} · {}",
+                weekdays.iter().map(wd).collect::<Vec<_>>().join(", "),
+                repeat_label(weeks, *repeat_from_week)
+            )
+        }
     }
 }
 
@@ -739,7 +823,7 @@ fn ProgramBody(p: Program) -> impl IntoView {
                 a[*w as usize - 1] = true;
             }
         }),
-        None => {}
+        Some(ScheduleMode::Sequence { .. }) | None => {}
     }
     let pid = p.id.clone();
     let days2 = days.clone();
@@ -798,8 +882,41 @@ fn ProgramBody(p: Program) -> impl IntoView {
         })
     });
     let days3 = days.clone();
+    let sequence = p.schedule.as_ref().and_then(|s| match &s.mode {
+        ScheduleMode::Sequence { weekdays, .. } => {
+            Some((s.start_date, weekdays.len(), schedule_text(&p)))
+        }
+        _ => None,
+    });
     view! {
         <div class="stack-lg">
+            {if let Some((start_date, per_week, description)) = sequence {
+                let id = p.id.clone();
+                let date = today();
+                let data = LocalResource::new(move || async move {
+                    ipc::call::<_, Vec<ProgrammeStatus>>("programme_status", &json!({ "date": date })).await
+                });
+                let source = StoredValue::new(p.days);
+                view! {
+                    <section class="card training programme">
+                        <p>{description}</p>
+                        <p class="row-sub">{format!("Starts {}", start_date.format("%a %-d %b %Y"))}</p>
+                        <p class="row-sub">"Moving or skipping a session keeps the other dates in place."</p>
+                    </section>
+                    {move || match data.get() {
+                        None => view! {<Loading rows=2/>}.into_any(),
+                        Some(Err(e)) => view!{ <ErrorState message=e/> }.into_any(),
+                        Some(Ok(list)) => {
+                            let pos = list.iter().find(|s| s.instance_id == id).and_then(|s| s.position);
+                            let week = pos.map_or(1, |p| p.template_week);
+                            view! {
+                                {pos.map(|p|view!{<p class="programme-cycle">{format!("Today · {}", position(p))}</p>})}
+                                <ProgrammeDays days=source.get_value() per_week=per_week first_week=week/>
+                            }.into_any()
+                        }
+                    }}
+                }.into_any()
+            } else { view! {
             <Card title="Schedule">
                 <div class="stack">
                     <div class="chips">
@@ -858,6 +975,7 @@ fn ProgramBody(p: Program) -> impl IntoView {
                     </div>
                 </section>
             }).collect_view()}
+            }.into_any() }}
             <Button variant=Variant::Danger on_click=Callback::new(move |_| confirm.set(true))>"Delete program"</Button>
         </div>
         <Sheet open=confirm title="Delete program?">
@@ -913,6 +1031,7 @@ fn workout_body(
     let (line, prs, max_hr) = (summary_line(&s), s.prs.clone(), s.max_hr);
     let feel_note = feel.clone().map(|f| f.note).filter(|n| !n.is_empty());
     let finished = s.ended_at.is_some();
+    let completed_programme = finished && d.exercises.iter().any(|e| e.item_id.is_some());
     let imported = s.source != "manual";
     let finish_open = RwSignal::new(false);
     let cardio_plan = d.cardio_plan.clone();
@@ -984,7 +1103,18 @@ fn workout_body(
                     {(!finished).then(|| view! { <p class="t-sm muted">"Do the session, then tap Finish to log how long it took and how it felt."</p> })}
                 </Card>
             })}
-            {d.exercises.into_iter().map(|e| if imported {
+            {d.exercises.into_iter().map(|e| if completed_programme {
+                let actual = actuals(&e.sets);
+                view! {
+                    <section class="card exercise programme">
+                        <h3 class="card-title">{e.name}</h3>
+                        <p class="t-sm"><strong>"Target · "</strong>{e.target}</p>
+                        <p class="t-sm"><strong>"Actual · "</strong>{actual}</p>
+                        {e.result.map(|line| view! {<p class="t-sm"><strong>"Result · "</strong>{line}</p>})}
+                        {e.last_time.map(|l| view! { <p class="t-sm last-time">{l}</p> })}
+                    </section>
+                }.into_any()
+            } else if imported {
                 view! {<section class="card"><h3>{e.name}</h3>
                     {e.sets.iter().map(|s|{
                         let mut parts=Vec::new();
@@ -995,7 +1125,7 @@ fn workout_body(
                     }).collect_view()}
                 </section>}.into_any()
             } else {exercise_block(e, wid.clone(), tick, rest_end).into_any()}).collect_view()}
-            {(!imported && !cardio).then(|| view! {
+            {(!imported && !cardio && !completed_programme).then(|| view! {
                 <Button variant=Variant::Secondary icon=icondata::LuPlus on_click=Callback::new(move |_| nav.push(Screen::Exercises(Some(wid_add.clone()))))>"Add exercise"</Button>
             })}
             {(!finished && !imported).then(|| view! {
@@ -1014,6 +1144,46 @@ fn workout_body(
     }
 }
 
+/// Only checked work counts. Unchecked prefilled target values are never actuals.
+fn actuals(sets: &[WorkoutSet]) -> String {
+    let mut done = Vec::new();
+    let mut count = 0;
+    for s in sets.iter().map(|s| &s.input).filter(|s| !s.is_warmup) {
+        count += 1;
+        if !s.done {
+            continue;
+        }
+        let mut parts = Vec::new();
+        if let Some(w) = s.weight_kg {
+            parts.push(format!("{} kg", fmt_num(w)));
+        }
+        if let Some(n) = s.reps {
+            parts.push(format!("{n} reps"));
+        }
+        if let Some(t) = s.duration_s {
+            parts.push(pulse_types::fmt_secs(t));
+        }
+        done.push(parts.join(" × "));
+    }
+    let mut text = format!("{} of {count} done", done.len());
+    done.retain(|d| !d.is_empty());
+    if !done.is_empty() {
+        text.push_str(" · ");
+        text.push_str(&done.join(", "));
+    }
+    text
+}
+
+fn rest_after(guidance: Option<ProgrammeGuidance>, last: bool) -> Option<f64> {
+    let Some(cue) = guidance else {
+        return Some(DEFAULT_REST_S);
+    };
+    if let Some(seconds) = cue.recovery_s {
+        return (!last || cue.include_final_recovery).then_some(f64::from(seconds));
+    }
+    cue.rest_s.map(f64::from)
+}
+
 fn exercise_block(
     e: WorkoutExercise,
     wid: String,
@@ -1021,16 +1191,23 @@ fn exercise_block(
     rest_end: RwSignal<Option<f64>>,
 ) -> impl IntoView {
     let ctx = use_ctx();
+    let item = StoredValue::new(e.item_id.clone());
+    let result_wid = wid.clone();
+    let result_id = format!("programme-result-{}", e.order);
+    let actual = e.item_id.as_ref().map(|_| actuals(&e.sets));
+    let total = e.sets.iter().filter(|s| !s.input.is_warmup).count() as u32;
+    let guidance = e.guidance;
     let (eid, w1, w2, w3) = (e.exercise_id.clone(), wid.clone(), wid.clone(), wid);
     let (e1, e2, e3) = (eid.clone(), eid.clone(), eid);
     let refresh = move || {
         tick.try_update(|n| *n += 1);
     };
     let add = move |warmup: bool, w: String, ex: String| {
+        let item_id = item.get_value();
         spawn_local(async move {
             match ipc::call::<_, String>(
                 "set_add",
-                &json!({ "workout_id": w, "exercise_id": ex, "warmup": warmup }),
+                &json!({ "workout_id": w, "exercise_id": ex, "item_id": item_id, "warmup": warmup }),
             )
             .await
             {
@@ -1041,10 +1218,11 @@ fn exercise_block(
     };
     let remove = move |_| {
         let (w, ex) = (w3.clone(), e3.clone());
+        let item_id = item.get_value();
         spawn_local(async move {
             match ipc::call::<_, ()>(
                 "workout_remove_exercise",
-                &json!({ "workout_id": w, "exercise_id": ex }),
+                &json!({ "workout_id": w, "exercise_id": ex, "item_id": item_id }),
             )
             .await
             {
@@ -1068,15 +1246,41 @@ fn exercise_block(
                     move |_|nav.push(Screen::Exercise(id.clone()))
                 }>"Technique and instructions →"</button>
             </details>
-            {(!e.target.is_empty()).then(|| view! { <p class="t-sm muted">{format!("Plan: {}", e.target)}</p> })}
+            {(!e.target.is_empty()).then(|| view! { <p class="t-sm programme"><strong>"Target · "</strong>{e.target}</p> })}
+            {actual.map(|text| view! { <p class="t-sm programme"><strong>"Actual · "</strong>{text}</p> })}
             {e.last_time.map(|l| view! { <p class="t-sm last-time">{l}</p> })}
             <div class="sets">
                 {e.sets.into_iter().scan(0u32, |n, s| {
                     if !s.input.is_warmup { *n += 1; }
                     let label = if s.input.is_warmup { "W".to_string() } else { n.to_string() };
-                    Some(set_row(s, label, tick, rest_end))
+                    let rest = rest_after(guidance, *n == total);
+                    let check = guidance.is_some_and(|p| p.check);
+                    Some(set_row(s, label, tick, rest_end, rest, check))
                 }).collect_view()}
             </div>
+            {e.item_id.map(|item_id| {
+                let status = RwSignal::new("");
+                view! {
+                    <div class="field">
+                        <label for=result_id.clone()>"Result (optional)"</label>
+                        <input type="text" id=result_id maxlength="240" prop:value=e.result.unwrap_or_default()
+                            placeholder="Distance, watts, left/right, RIR…"
+                            on:input=move |_| status.set("")
+                            on:change=move |ev| {
+                                let result = event_target_value(&ev);
+                                let args = json!({ "workout_id": result_wid, "item_id": item_id, "result": result });
+                                status.set("Saving…");
+                                spawn_local(async move {
+                                    match ipc::call::<_, ()>("programme_result", &args).await {
+                                        Ok(()) => { status.try_set("Saved"); }
+                                        Err(e) => { status.try_set("Couldn’t save result"); ctx.error(e); }
+                                    }
+                                });
+                            }/>
+                        <span class="row-sub" role="status">{move || status.get()}</span>
+                    </div>
+                }
+            })}
             <div class="row-wrap">
                 <Button variant=Variant::Ghost icon=icondata::LuCopy on_click=Callback::new(move |_| add(false, w1.clone(), e1.clone()))>"Add set"</Button>
                 <Button variant=Variant::Ghost on_click=Callback::new(move |_| add(true, w2.clone(), e2.clone()))>"Add warm-up"</Button>
@@ -1090,18 +1294,32 @@ fn set_row(
     label: String,
     tick: RwSignal<u32>,
     rest_end: RwSignal<Option<f64>>,
+    rest: Option<f64>,
+    check: bool,
 ) -> impl IntoView {
     let ctx = use_ctx();
     let input = StoredValue::new(s.input.clone());
     let weight = RwSignal::new(s.input.weight_kg.map(fmt_num).unwrap_or_default());
     let reps = RwSignal::new(s.input.reps.map(|r| r.to_string()).unwrap_or_default());
+    let seconds = RwSignal::new(
+        s.input
+            .duration_s
+            .map(|n| n.to_string())
+            .unwrap_or_default(),
+    );
     let timed = s.input.duration_s.is_some() && s.input.reps.is_none();
+    let hide_weight = check && s.input.weight_kg.is_none();
     let done = s.input.done;
     let id = StoredValue::new(s.id.clone());
     let save = move |mark_done: Option<bool>| {
         let mut i = input.get_value();
         i.weight_kg = num(&weight.get_untracked()).filter(|v| *v >= 0.0);
-        if !timed {
+        if timed {
+            let Ok(t) = seconds.get_untracked().trim().parse::<u32>() else {
+                return ctx.error("Enter the duration in seconds.".into());
+            };
+            i.duration_s = Some(t);
+        } else {
             i.reps = reps.get_untracked().trim().parse().ok();
         }
         if let Some(d) = mark_done {
@@ -1113,7 +1331,7 @@ fn set_row(
             match ipc::call::<_, ()>("set_update", &json!({ "id": id, "input": i })).await {
                 Ok(()) => {
                     if mark_done == Some(true) {
-                        rest_end.try_set(Some(js_sys::Date::now() + DEFAULT_REST_S * 1000.0));
+                        rest_end.try_set(rest.map(|secs| js_sys::Date::now() + secs * 1000.0));
                     }
                     if mark_done.is_some() {
                         tick.try_update(|n| *n += 1);
@@ -1144,14 +1362,21 @@ fn set_row(
     view! {
         <div class="set" class:done=done class:warmup=s.input.is_warmup>
             <span class="set-n" aria-label=if s.input.is_warmup { "Warm-up set" } else { "Set" }>{label}</span>
-            <div class="stepper weight-step">
+            {(!hide_weight).then(|| view! { <div class="stepper weight-step">
                 <button type="button" class="step" aria-label="Less weight" on:click=move |_| step(weight, -2.5)>"−"</button>
                 <input class="num" type="text" inputmode="decimal" aria-label="Weight in kg" placeholder="kg"
                     prop:value=move || weight.get() on:input=move |e| weight.set(event_target_value(&e)) on:change=move |_| save(None)/>
                 <button type="button" class="step" aria-label="More weight" on:click=move |_| step(weight, 2.5)>"+"</button>
-            </div>
+            </div> })}
             {if timed {
-                view! { <span class="set-time">{s.input.duration_s.map(pulse_types::fmt_secs).unwrap_or_default()}</span> }.into_any()
+                view! {
+                    <div class="stepper seconds-step">
+                        <button type="button" class="step" aria-label="Five seconds less" on:click=move |_| step(seconds, -5.0)>"−"</button>
+                        <input class="num" type="text" inputmode="numeric" aria-label="Duration in seconds" placeholder="s"
+                            prop:value=move || seconds.get() on:input=move |e| seconds.set(event_target_value(&e)) on:change=move |_| save(None)/>
+                        <button type="button" class="step" aria-label="Five seconds more" on:click=move |_| step(seconds, 5.0)>"+"</button>
+                    </div>
+                }.into_any()
             } else {
                 view! {
                     <div class="stepper">
@@ -1969,4 +2194,78 @@ fn display_load(kg: f64) -> String {
 fn weekly_and_session_loads_round_halves_up() {
     assert_eq!(display_load(3172.5), "3,173");
     assert_eq!(display_load(-0.0), "0");
+}
+
+#[test]
+fn actuals_ignore_warmups_and_unchecked_targets() {
+    let set = |done, is_warmup, kg, duration_s| WorkoutSet {
+        id: "s".into(),
+        set_index: 0,
+        input: pulse_types::SetInput {
+            done,
+            is_warmup,
+            weight_kg: kg,
+            duration_s,
+            ..Default::default()
+        },
+    };
+    let rows = [
+        set(true, true, Some(5.0), None),
+        set(true, false, Some(12.5), Some(45)),
+        set(false, false, Some(40.0), Some(60)),
+        set(true, false, None, None),
+    ];
+    assert_eq!(actuals(&rows), "2 of 3 done · 12.5 kg × 45 s");
+}
+
+#[test]
+fn rest_timer_respects_interval_recovery_and_the_final_effort() {
+    let mut cue = ProgrammeGuidance {
+        check: false,
+        rest_s: Some(60),
+        recovery_s: Some(120),
+        include_final_recovery: false,
+    };
+    assert_eq!(rest_after(Some(cue), false), Some(120.0));
+    assert_eq!(rest_after(Some(cue), true), None);
+    cue.include_final_recovery = true;
+    assert_eq!(rest_after(Some(cue), true), Some(120.0));
+    cue.recovery_s = None;
+    assert_eq!(rest_after(Some(cue), false), Some(60.0));
+    cue.rest_s = None;
+    cue.check = true;
+    assert_eq!(rest_after(Some(cue), true), None);
+    assert_eq!(rest_after(None, true), Some(DEFAULT_REST_S));
+}
+
+#[test]
+fn week_strip_keeps_saturday_to_tuesday_together() {
+    let sat = NaiveDate::from_ymd_opt(2026, 3, 28).unwrap();
+    let plan = ProgrammeStatus {
+        instance_id: "id".into(),
+        name: "test".into(),
+        start_date: sat,
+        position: Some(pulse_types::ProgrammePosition {
+            week: 1,
+            template_week: 1,
+            cycle: 1,
+            weeks: 20,
+        }),
+        repeat_from_week: Some(17),
+        next: None,
+        targets: vec![],
+    };
+    for offset in 0..7 {
+        assert_eq!(
+            training_week_start(
+                sat + chrono::Duration::days(offset),
+                std::slice::from_ref(&plan)
+            ),
+            sat
+        );
+    }
+    assert_eq!(
+        training_week_start(sat + chrono::Duration::days(3), &[]),
+        sat + chrono::Duration::days(2)
+    );
 }

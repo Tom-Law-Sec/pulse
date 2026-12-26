@@ -3,7 +3,7 @@ resolver = "3"
 members = ["crates/pulse-types", "crates/pulse-core", "crates/pulse-hub", "crates/pulse-mcp", "crates/wren-ops", "crates/wren-execd", "crates/pulse-ui", "src-tauri", "plugins/tauri-plugin-secrets", "plugins/tauri-plugin-scanner", "tools/exercise-seed", "tools/caldav-mock", "tools/seed-demo", "tools/licences"]
 
 [workspace.package]
-version = "0.1.16"
+version = "0.1.17"
 edition = "2024"
 license = "GPL-3.0-or-later"
 

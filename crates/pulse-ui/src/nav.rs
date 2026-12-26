@@ -37,6 +37,7 @@ pub enum Screen {
     /// Workouts hub: programs, history, library, import.
     Workouts,
     ProgramPaste,
+    ProgrammeImport,
     Program(String),
     /// Session logger / finished workout.
     Workout(String),

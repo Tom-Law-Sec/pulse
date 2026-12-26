@@ -1053,6 +1053,7 @@ pub struct Hub {
     failures: AtomicU32,
     /// hub.db and devices.db on disk, for Wren's read-only query connection.
     pub files: Option<(PathBuf, PathBuf)>,
+    pdf_worker: Option<PathBuf>,
     /// Wakes the CalDAV loop after Wren changes an event.
     pub caldav_kick: tokio::sync::Notify,
     /// Quiet hours on the phone's clock (D46): messages wait until the window ends.
@@ -1090,6 +1091,7 @@ impl Hub {
             hub_db_id,
             failures: AtomicU32::new(0),
             files: None,
+            pdf_worker: None,
             caldav_kick: tokio::sync::Notify::new(),
             quiet: None,
             chat: std::sync::OnceLock::new(),
@@ -1103,6 +1105,12 @@ impl Hub {
             auto_tx,
             auto_rx: Mutex::new(Some(auto_rx)),
         })
+    }
+
+    /// The hub's own trusted executable, never supplied by a chat or attachment.
+    pub fn with_pdf_worker(mut self, binary: PathBuf) -> Self {
+        self.pdf_worker = Some(binary);
+        self
     }
 
     /// Lets routine plans run without a tap (see `wren_ops::auto_ok`).

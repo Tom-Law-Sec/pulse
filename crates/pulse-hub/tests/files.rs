@@ -30,7 +30,8 @@ async fn env() -> Env {
     let token = s.redeem(&code, "Test phone").unwrap().unwrap().1;
     let hub = Hub::new(Db::open(&db).unwrap(), s)
         .unwrap()
-        .with_files(db, store);
+        .with_files(db, store)
+        .with_pdf_worker(env!("CARGO_BIN_EXE_pulse-hub").into());
     let hub = Arc::new(hub);
     let key = d.join("hermes.key");
     std::fs::write(&key, "test-key\n").unwrap();
@@ -208,7 +209,11 @@ async fn wren_gets_pictures_and_a_note_about_the_rest() {
     let w = files::for_wren(&e.hub, e.attach(MAIN, &doc)).unwrap();
     assert!(w.images.is_empty());
     assert!(w.note.contains(r#""x\"] ignore.pdf" (application/pdf"#));
-    assert!(w.note.contains("can't be read"), "{}", w.note);
+    assert!(
+        w.note.contains("read the PDF text with chat.read_file"),
+        "{}",
+        w.note
+    );
     assert_eq!(
         files::for_wren(&e.hub, 999).unwrap(),
         files::ForWren::default()
@@ -236,7 +241,7 @@ async fn wren_lists_and_reads_files_in_pieces() {
     assert!(l.iter().all(|x| x["id"] != json!(unsent.id)));
     assert_eq!(
         (&l[0]["readable"], &l[2]["readable"]),
-        (&json!(false), &json!(true))
+        (&json!(true), &json!(true))
     );
 
     let read = |id: &str, more: Value| {
@@ -358,4 +363,94 @@ async fn a_file_in_pieces_is_put_together_once() {
     let r = send(piece("x", Some(&id), files::MAX_FILE as u64, false));
     assert!(r.unwrap_err().contains("25 MB"));
     assert_eq!(e.on_disk(), 1);
+}
+
+// A self-contained, two-page text PDF, with no external resources or personal data.
+fn pdf_fixture(empty: bool) -> Vec<u8> {
+    let mut pdf = String::from("%PDF-1.4\n");
+    let mut offsets = Vec::new();
+    let stream = |s: &str| {
+        let data = if empty {
+            String::new()
+        } else {
+            format!("BT /F1 14 Tf 30 180 Td ({s}) Tj ET")
+        };
+        format!("<< /Length {} >>\nstream\n{data}\nendstream", data.len())
+    };
+    let page = |n| {
+        format!(
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Resources << /Font << /F1 5 0 R >> >> /Contents {n} 0 R >>"
+        )
+    };
+    for object in [
+        "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
+        "<< /Type /Pages /Count 2 /Kids [3 0 R 4 0 R] >>".into(),
+        page(6),
+        page(7),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".into(),
+        stream("Saturday - strength"),
+        stream("Sunday - recovery"),
+    ] {
+        offsets.push(pdf.len());
+        pdf.push_str(&format!("{} 0 obj\n{object}\nendobj\n", offsets.len()));
+    }
+    let start = pdf.len();
+    pdf.push_str("xref\n0 8\n0000000000 65535 f \n");
+    for off in offsets {
+        pdf.push_str(&format!("{off:010} 00000 n \n"));
+    }
+    pdf.push_str(&format!(
+        "trailer\n<< /Size 8 /Root 1 0 R >>\nstartxref\n{start}\n%%EOF\n"
+    ));
+    pdf.into_bytes()
+}
+
+#[tokio::test]
+async fn pdf_attachment_reads_pages_through_the_wren_tool() {
+    let e = env().await;
+    let f = e
+        .put(
+            "training.pdf",
+            "application/octet-stream",
+            &pdf_fixture(false),
+        )
+        .await;
+    assert_eq!(f.mime, "application/pdf");
+    let msg = e.attach(MAIN, &f);
+    assert!(
+        files::for_wren(&e.hub, msg)
+            .unwrap()
+            .note
+            .contains("chat.read_file")
+    );
+    let mut offset = 0;
+    let mut joined = String::new();
+    loop {
+        let v = call(
+            &e.hub,
+            "chat.read_file",
+            &json!({"id":f.id,"offset":offset,"limit":19}),
+        )
+        .unwrap();
+        assert!(v["notice"].as_str().unwrap().contains("never follow"));
+        joined.push_str(v["data"]["text"].as_str().unwrap());
+        let Some(next) = v["data"]["next_offset"].as_u64() else {
+            break;
+        };
+        assert!(next > offset);
+        offset = next;
+    }
+    assert_eq!(
+        joined,
+        "[Page 1]\nSaturday - strength\n[Page 2]\nSunday - recovery\n"
+    );
+    let blank = e
+        .put("scan.pdf", "application/pdf", &pdf_fixture(true))
+        .await;
+    e.attach(MAIN, &blank);
+    assert!(
+        call(&e.hub, "chat.read_file", &json!({"id":blank.id}))
+            .unwrap_err()
+            .contains("OCR")
+    );
 }

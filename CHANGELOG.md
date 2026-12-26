@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.17
+
+- Import [multi-week programmes](docs/PROGRAMMES.md) in Workouts or from a Wren JSON attachment. Review dates, exercise matches and targets before confirming.
+- Follow a finite plan or repeat its final weeks. Moves and skips preserve future dates. Track actuals and compare loads without rewriting previous sessions on reimport.
+- Read pages of text-based PDF attachments in Wren. Image-only scans require OCR.
+- Back up data before upgrading. Update the hub and all paired apps together for schema 10. Older versions cannot open upgraded databases.
+
 ## 0.1.16
 
 Security, reliability and UK grocery scanning for Android and the optional self-hosted hub.

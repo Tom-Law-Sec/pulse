@@ -4,7 +4,9 @@ Pulse is a local-first Android app for daily planning, habits, workouts, nutriti
 
 **[Download Pulse 0.1.7 for Android ARM64](https://github.com/Tom-Law-Sec/pulse/releases/download/v0.1.7/Pulse-0.1.7-arm64.apk)** · [Checksum and release notes](https://github.com/Tom-Law-Sec/pulse/releases/tag/v0.1.7)
 
-**[Pulse 0.1.16 security prerelease](https://github.com/Tom-Law-Sec/pulse/releases/tag/v0.1.16)** updates the HTML sanitizer used by Notes and Wren, protects notification actions and improves sync and News. Install it over Pulse 0.1.9 through 0.1.15 or Pulse Preview 0.1.8. Pulse 0.1.7 remains a separate app with its own local data. Both apps use the name Pulse.
+**[Pulse 0.1.17 for Android ARM64](https://github.com/Tom-Law-Sec/pulse/releases/tag/v0.1.17)** adds [multi-week workout programmes](docs/PROGRAMMES.md) and text-based PDF reading in Wren. Install this prerelease over Pulse 0.1.9 through 0.1.16 or Pulse Preview 0.1.8. The original 0.1.7 app has separate local data.
+
+**Sync upgrade** — Back up your data before upgrading. Update the hub and all paired apps together. Sync pauses until both ends support schema 10. Older versions cannot open upgraded databases.
 
 ## Food scanning
 
@@ -33,7 +35,7 @@ Home screen widgets, new in 0.1.11: [how to add and customise them](docs/WIDGETS
 Start with the [Linux setup guide](docs/SELF_HOSTING.md) for prerequisites. Use a regular account with systemd, Python 3, current stable Rust and build tools. Connect both devices to a private VPN using addresses in 100.64.0.0/10. Keep TCP 8870 off the public internet.
 
 ```sh
-git clone --branch v0.1.16 --depth 1 https://github.com/Tom-Law-Sec/pulse.git
+git clone --branch v0.1.17 --depth 1 https://github.com/Tom-Law-Sec/pulse.git
 cd pulse
 python3 scripts/pulse-server check
 python3 scripts/pulse-server install

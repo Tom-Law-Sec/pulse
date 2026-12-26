@@ -11,6 +11,7 @@ mod muscles;
 mod nav;
 mod news_ui;
 mod notes_ui;
+mod programme_ui;
 mod settings_ui;
 mod styleguide;
 mod today_ui;
@@ -459,6 +460,7 @@ fn App() -> impl IntoView {
         Screen::FoodAdd(..) => "Add food".to_string(),
         Screen::Workouts => "Workouts".to_string(),
         Screen::ProgramPaste => "Paste a program".to_string(),
+        Screen::ProgrammeImport => "Import programme".to_string(),
         Screen::Exercises(None) => "Exercise library".to_string(),
         Screen::Exercises(Some(_)) => "Add exercise".to_string(),
         Screen::GbImport => "Watch & imports".to_string(),
@@ -557,6 +559,7 @@ fn App() -> impl IntoView {
                 Screen::FoodAdd(date, slot) => view! { <health_ui::FoodAddScreen date=date meal_slot=slot/> }.into_any(),
                 Screen::Workouts => view! { <workouts_ui::WorkoutsScreen/> }.into_any(),
                 Screen::ProgramPaste => view! { <workouts_ui::ProgramPasteScreen/> }.into_any(),
+                Screen::ProgrammeImport => view! { <programme_ui::ProgrammeImportScreen/> }.into_any(),
                 Screen::Program(id) => view! { <workouts_ui::ProgramScreen id=id/> }.into_any(),
                 Screen::Workout(id) => view! { <workouts_ui::WorkoutScreen id=id/> }.into_any(),
                 Screen::Exercises(w) => view! { <workouts_ui::ExercisesScreen pick_for=w/> }.into_any(),

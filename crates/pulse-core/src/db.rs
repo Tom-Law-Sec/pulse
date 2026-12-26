@@ -497,6 +497,31 @@ pub(crate) const MIGRATIONS: &[&str] = &[
         deleted_at TEXT
     );
     CREATE UNIQUE INDEX health_metrics_day ON health_metrics (local_date, metric, source) WHERE deleted_at IS NULL;",
+    // v10. Keep immutable logging context separate from replaceable programme targets.
+    "CREATE TABLE programme_items (
+        id TEXT PRIMARY KEY REFERENCES program_items(id),
+        stable_id TEXT NOT NULL,
+        comparison TEXT NOT NULL,
+        target TEXT NOT NULL,
+        detail_json TEXT NOT NULL,
+        created_at TEXT NOT NULL, updated_at TEXT NOT NULL, deleted_at TEXT
+    );
+    CREATE TABLE programme_actuals (
+        id TEXT PRIMARY KEY,
+        instance_id TEXT NOT NULL REFERENCES programs(id),
+        occurrence TEXT NOT NULL,
+        item_id TEXT NOT NULL,
+        workout_id TEXT NOT NULL REFERENCES workouts(id),
+        exercise_order INTEGER NOT NULL,
+        comparison TEXT NOT NULL,
+        target TEXT NOT NULL,
+        detail_json TEXT NOT NULL,
+        result TEXT,
+        created_at TEXT NOT NULL, updated_at TEXT NOT NULL, deleted_at TEXT
+    );
+    CREATE UNIQUE INDEX programme_occurrence ON programme_actuals(instance_id, occurrence, item_id) WHERE deleted_at IS NULL;
+    CREATE INDEX programme_workout ON programme_actuals(workout_id, exercise_order);
+    CREATE INDEX programme_comparable ON programme_actuals(instance_id, comparison, occurrence);",
 ];
 
 pub(crate) fn migrate(conn: &mut Connection) -> Result<(), Error> {

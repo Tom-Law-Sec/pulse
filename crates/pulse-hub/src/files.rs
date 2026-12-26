@@ -4,6 +4,10 @@
 //! under its name. The type is read from the content: what the sender claims is not trusted.
 //! Wren lists and reads files, and sends its own, through the `chat.*` tools (`tools.rs`).
 
+mod pdf;
+#[doc(hidden)]
+pub use pdf::pdf_worker;
+
 use crate::{ApiError, Hub, Store, blocking, err, internal, not_yet, now};
 use axum::body::Bytes;
 use axum::extract::rejection::BytesRejection;
@@ -180,7 +184,10 @@ fn is_active(mime: &str) -> bool {
 }
 
 fn is_readable(mime: &str) -> bool {
-    mime.starts_with("text/") || mime == "image/svg+xml" || mime == DOCX
+    mime.starts_with("text/")
+        || mime == "image/svg+xml"
+        || mime == DOCX
+        || mime == "application/pdf"
 }
 
 /// Name endings of things that install or run when opened: never sent by Wren.
@@ -670,6 +677,14 @@ pub fn for_wren(hub: &Hub, entry: i64) -> Result<ForWren, String> {
     let mut left = MAX_IMAGES;
     for f in files {
         let mut how = match is_readable(&f.mime) {
+            true if f.name.to_ascii_lowercase().ends_with(".json")
+                && f.mime.starts_with("text/") =>
+            {
+                "read with chat.read_file. For a training programme use workouts.import_program with this id and a local start date. Do not copy its contents."
+            }
+            true if f.mime == "application/pdf" => {
+                "read the PDF text with chat.read_file and follow next_offset for further pages"
+            }
             true => "read it with chat.read_file",
             false => "its content can't be read",
         };
@@ -730,6 +745,7 @@ pub(crate) fn read_text(
 ) -> Result<Value, String> {
     let (f, bytes) = load(hub, id).map_err(plain)?;
     let text = match f.mime.as_str() {
+        "application/pdf" => pdf::extract(hub.pdf_worker.as_deref(), &bytes)?,
         DOCX => docx_text(&bytes)
             .ok_or("This Word document can't be read: it is damaged or too large.")?,
         m if is_readable(m) => {
@@ -737,7 +753,7 @@ pub(crate) fn read_text(
         }
         m => {
             return Err(format!(
-                "A file of type {m} can't be read. Only plain text and Word (.docx) can. Tell the owner; don't guess what is in it."
+                "A file of type {m} can't be read. Only plain text, PDF text and Word (.docx) can. Tell the owner; don't guess what is in it."
             ));
         }
     };

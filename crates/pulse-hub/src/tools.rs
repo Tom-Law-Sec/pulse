@@ -18,6 +18,8 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
+mod programmes;
+
 /// Deletes above this many items wait for the user's yes.
 pub const BULK_LIMIT: usize = 3;
 
@@ -117,13 +119,19 @@ fn tools() -> Vec<Tool> {
         },
         Tool {
             name: "workouts.get",
-            description: "One workout with every set (weight, reps, RPE), exercise library primary and secondary muscles, feel and notes. Count completed non-warmup sets only. Primary takes precedence over secondary.",
+            description: "One workout with prescribed targets, item IDs, last comparable loads, actual sets (weight, reps, duration, RPE), exercise library primary and secondary muscles, feel and notes. Count completed non-warmup sets only. Primary takes precedence over secondary.",
             props: props!("id": {"type": "string"}),
             required: &["id"],
         },
         Tool {
             name: "workouts.sessions",
-            description: "Planned sessions on a day (scheduled, moved, skipped, done).",
+            description: "Sessions for a local date, including programme week and cycle. For moved or repeated days use schedule_id and original_date to identify the occurrence.",
+            props: props!("date": {"type": "string", "description": DATE}),
+            required: &[],
+        },
+        Tool {
+            name: "workouts.programmes",
+            description: "Multi-week programmes on a local date, including rest days. Current week, template week, cycle, next session and targets. Use workouts.get for logged actuals.",
             props: props!("date": {"type": "string", "description": DATE}),
             required: &[],
         },
@@ -275,25 +283,25 @@ fn tools() -> Vec<Tool> {
         Tool {
             name: "workouts.skip_session",
             description: "Skip a planned session.",
-            props: props!("date": {"type": "string"}, "day_id": {"type": "string"}),
+            props: props!("date": {"type": "string"}, "day_id": {"type": "string"}, "schedule_id": {"type": "string"}, "original_date": {"type": "string"}),
             required: &["date", "day_id"],
         },
         Tool {
             name: "workouts.move_session",
             description: "Move a planned session to another date.",
-            props: props!("date": {"type": "string"}, "day_id": {"type": "string"}, "to": {"type": "string"}),
+            props: props!("date": {"type": "string"}, "day_id": {"type": "string"}, "to": {"type": "string"}, "schedule_id": {"type": "string"}, "original_date": {"type": "string"}),
             required: &["date", "day_id", "to"],
         },
         Tool {
             name: "workouts.start",
-            description: "Start a workout, from a program day or empty.",
-            props: props!("date": {"type": "string", "description": DATE}, "day_id": {"type": "string"}),
+            description: "Start or resume a scheduled workout using date, day_id, schedule_id and original_date from workouts.sessions. Omit day_id to start empty.",
+            props: props!("date": {"type": "string", "description": DATE}, "day_id": {"type": "string"}, "schedule_id": {"type": "string"}, "original_date": {"type": "string"}),
             required: &[],
         },
         Tool {
             name: "workouts.add_set",
-            description: "Add a set for an exercise to a workout; returns the set id.",
-            props: props!("workout_id": {"type": "string"}, "exercise_id": {"type": "string"}, "warmup": {"type": "boolean"}),
+            description: "Add a set for an exercise. Supply item_id from workouts.get for repeated programme exercises. Returns the set id.",
+            props: props!("workout_id": {"type": "string"}, "exercise_id": {"type": "string"}, "warmup": {"type": "boolean"}, "item_id": {"type":"string"}),
             required: &["workout_id", "exercise_id"],
         },
         Tool {
@@ -301,6 +309,12 @@ fn tools() -> Vec<Tool> {
             description: "Record a set's weight, reps, duration, RPE and done.",
             props: props!("set_id": {"type": "string"}, "weight_kg": {"type": "number"}, "reps": {"type": "integer"}, "duration_s": {"type": "integer"}, "rpe": {"type": "number"}, "is_warmup": {"type": "boolean"}, "done": {"type": "boolean"}),
             required: &["set_id"],
+        },
+        Tool {
+            name: "workouts.record_result",
+            description: "Record or correct one programme item's actual outcome in an open workout, such as distance, watts, actual RIR, checks or left and right results. Pass item_id from workouts.get and up to 240 characters. Record individual sets with workouts.update_set.",
+            props: props!("workout_id": {"type":"string"}, "item_id": {"type":"string"}, "result": {"type":"string","maxLength":240}),
+            required: &["workout_id", "item_id", "result"],
         },
         Tool {
             name: "workouts.finish",
@@ -441,6 +455,12 @@ fn tools() -> Vec<Tool> {
             required: &["name"],
         },
         Tool {
+            name: programmes::IMPORT,
+            description: "Preview a v1 workout programme from an owner's attached JSON file. Pass its id directly from the attachment or chat.files, plus the first local training date. Never copy or reconstruct the file. Show the planned dates and exercise matches. Only the owner can confirm on the phone, even in Full access. Review mode only previews.",
+            props: props!("file_id": {"type":"string"}, "start_date": {"type":"string","format":"date","description":"First local training day YYYY-MM-DD"}),
+            required: &["file_id", "start_date"],
+        },
+        Tool {
             name: "workouts.save_program",
             description: "Create a training program from plain text, one day per heading (the app's program format).",
             props: props!("name": {"type": "string"}, "raw_text": {"type": "string"}),
@@ -461,7 +481,7 @@ fn tools() -> Vec<Tool> {
         Tool {
             name: "workouts.unskip_session",
             description: "Undo skipping a planned session.",
-            props: props!("date": {"type": "string"}, "day_id": {"type": "string"}),
+            props: props!("date": {"type": "string"}, "day_id": {"type": "string"}, "schedule_id": {"type": "string"}, "original_date": {"type": "string"}),
             required: &["date", "day_id"],
         },
         Tool {
@@ -472,8 +492,8 @@ fn tools() -> Vec<Tool> {
         },
         Tool {
             name: "workouts.remove_exercise",
-            description: "Remove an exercise and its sets from a workout.",
-            props: props!("workout_id": {"type": "string"}, "exercise_id": {"type": "string"}),
+            description: "Remove one exercise and its sets. Supply item_id from workouts.get for repeated programme exercises.",
+            props: props!("workout_id": {"type": "string"}, "exercise_id": {"type": "string"}, "item_id": {"type":"string"}),
             required: &["workout_id", "exercise_id"],
         },
         Tool {
@@ -575,7 +595,7 @@ A read-only step is stopped after 30 seconds, and `clipped` true means the outpu
         },
         Tool {
             name: "chat.read_file",
-            description: "Read a piece of a chat file's text: UTF-8 text or Word (.docx). PDFs and other types can't be read. next_offset is null at the end.",
+            description: "Read part of a UTF-8 text file, Word document (.docx) or PDF text layer. Image-only scans need OCR. next_offset is null at the end. Use workouts.import_program directly for an attached programme.",
             props: props!("id": {"type": "string"}, "offset": {"type": "integer", "description": "next_offset of the last reply. Default: 0."}, "limit": {"type": "integer", "description": "Bytes, at most 131072. Default: 32768."}),
             required: &["id"],
         },
@@ -643,6 +663,18 @@ fn today() -> NaiveDate {
 
 fn date(a: &Value, k: &str) -> Result<NaiveDate, String> {
     Ok(opt(a, k)?.unwrap_or_else(today))
+}
+
+fn workout_date(hub: &Hub, args: &Value) -> Result<NaiveDate, String> {
+    if let Some(day) = opt(args, "date")? {
+        return Ok(day);
+    }
+    let zone = store(hub)?
+        .device_setting("tz")
+        .map_err(|e| e.to_string())?;
+    Ok(zone
+        .and_then(|z| z.parse::<chrono_tz::Tz>().ok())
+        .map_or_else(today, |z| chrono::Utc::now().with_timezone(&z).date_naive()))
 }
 
 fn e(err: Error) -> String {
@@ -794,7 +826,18 @@ fn write<T: Serialize>(
     summary: String,
     f: impl FnOnce(&mut Db) -> Result<T, Error>,
 ) -> Result<Value, String> {
-    let (v, id) = db(hub)?.wren_write(tool, args, &summary, f).map_err(e)?;
+    let mut d = db(hub)?;
+    write_locked(&mut d, tool, args, summary, f)
+}
+
+fn write_locked<T: Serialize>(
+    d: &mut Db,
+    tool: &str,
+    args: &Value,
+    summary: String,
+    f: impl FnOnce(&mut Db) -> Result<T, Error>,
+) -> Result<Value, String> {
+    let (v, id) = d.wren_write(tool, args, &summary, f).map_err(e)?;
     Ok(
         json!({ "status": "done", "action_id": id, "summary": summary,
                "undo": "actions.undo with this action_id, within 24 h", "result": ser(v)? }),
@@ -984,7 +1027,7 @@ fn ask(hub: &Hub, tool: &str, ids: &[String], summary: String) -> Result<Value, 
     )
 }
 
-/// Called after the phone answers a message: runs or declines a waiting bulk delete.
+/// A paired phone can accept or decline each pending action once.
 pub fn on_answer(hub: &Hub, message_id: i64, answer: &str) -> Result<(), String> {
     if !matches!(answer, "done" | "not_yet") {
         return Ok(());
@@ -1000,6 +1043,19 @@ pub fn on_answer(hub: &Hub, message_id: i64, answer: &str) -> Result<(), String>
     }
     if hub.access_mode() == crate::access::Mode::Review {
         return db(hub)?.wren_settle(&aid, "declined").map_err(e);
+    }
+    if tool == programmes::IMPORT {
+        let result = programmes::confirm(hub, &args);
+        let state = if result.is_ok() { "applied" } else { "failed" };
+        db(hub)?.wren_settle(&aid, state).map_err(e)?;
+        if result.is_err() {
+            store(hub)?.add_message(
+                "reminder",
+                "Programme import failed",
+                "Ask Wren for a fresh preview. If the attachment is unavailable, send the file again.",
+            )?;
+        }
+        return result;
     }
     if let Some(name) = tool.strip_prefix("owner_ask.") {
         if name.starts_with("ops.") && name != "ops.forget_fix" {
@@ -1024,6 +1080,10 @@ pub fn call(hub: &Hub, name: &str, args: &Value) -> Result<Value, String> {
     if name == "access.status" {
         return Ok(hub.access_status());
     }
+    // Must preview in every access mode. Only on_answer may run confirm.
+    if name == programmes::IMPORT {
+        return programmes::preview(hub, args);
+    }
     let read = matches!(
         name,
         "pulse.schema"
@@ -1039,6 +1099,7 @@ pub fn call(hub: &Hub, name: &str, args: &Value) -> Result<Value, String> {
             | "workouts.history"
             | "workouts.get"
             | "workouts.sessions"
+            | "workouts.programmes"
             | "health.day"
             | "nutrition.day"
             | "nutrition.uk_foods"
@@ -1128,7 +1189,7 @@ fn dispatch(hub: &Hub, name: &str, args: &Value) -> Result<Value, String> {
             }
         }
         "today_overview" => {
-            let day = date(a, "date")?;
+            let day = workout_date(hub, a)?;
             let (tz, cur) = (tz(hub), currency(hub).ok());
             let unanswered: Vec<Value> = store(hub)?
                 .message_history(20)
@@ -1152,6 +1213,7 @@ fn dispatch(hub: &Hub, name: &str, args: &Value) -> Result<Value, String> {
                     "habits": ser(d.overview(day, 7).map_err(e)?)?,
                     "todos": ser(d.todos_for(day).map_err(e)?)?,
                     "sessions": ser(d.sessions_on(day).map_err(e)?)?,
+                    "programmes": ser(d.programme_status(day).map_err(e)?)?,
                     "nutrition": ser(d.nutrition_day(day).map_err(e)?)?,
                     "health": ser(d.health_day(day).map_err(e)?)?,
                     "spend_this_month": match &cur {
@@ -1163,6 +1225,7 @@ fn dispatch(hub: &Hub, name: &str, args: &Value) -> Result<Value, String> {
                     "unanswered_messages": unanswered,
                     "waiting_for_user": ser(waiting)?,
                 });
+                drop(d);
                 Ok(wrap(hub, v))
             }
         }
@@ -1228,7 +1291,13 @@ fn dispatch(hub: &Hub, name: &str, args: &Value) -> Result<Value, String> {
         }
         "workouts.sessions" => {
             // Locks are released before wrap() takes the store lock.
-            let v = ser(db(hub)?.sessions_on(date(a, "date")?).map_err(e)?)?;
+            let day = workout_date(hub, a)?;
+            let v = ser(db(hub)?.sessions_on(day).map_err(e)?)?;
+            Ok(wrap(hub, v))
+        }
+        "workouts.programmes" => {
+            let day = workout_date(hub, a)?;
+            let v = ser(db(hub)?.programme_status(day).map_err(e)?)?;
             Ok(wrap(hub, v))
         }
         "health.day" => {
@@ -1415,18 +1484,25 @@ fn dispatch(hub: &Hub, name: &str, args: &Value) -> Result<Value, String> {
                 d.add_session(&day_id, day, Source::Wren)
             })
         }
-        "workouts.skip_session" | "workouts.move_session" => {
+        "workouts.skip_session" | "workouts.move_session" | "workouts.unskip_session" => {
             let (day, day_id): (NaiveDate, String) = (get(a, "date")?, get(a, "day_id")?);
-            let s = db(hub)?
-                .sessions_on(day)
-                .map_err(e)?
-                .into_iter()
-                .find(|s| s.day_id == day_id)
-                .ok_or("No session for that program day on that date.")?;
+            let s = {
+                let d = db(hub)?;
+                programmes::session(&d, a, day, &day_id)?
+                    .ok_or("No session for that program day on that date.")?
+            };
             if name == "workouts.skip_session" {
                 write(hub, name, a, format!("Skip {} on {day}", s.day_name), |d| {
                     d.skip_session(&s, Source::Wren)
                 })
+            } else if name == "workouts.unskip_session" {
+                write(
+                    hub,
+                    name,
+                    a,
+                    format!("Unskip {} on {day}", s.day_name),
+                    |d| d.unskip_session(&s, Source::Wren),
+                )
             } else {
                 let to: NaiveDate = get(a, "to")?;
                 write(hub, name, a, format!("Move {} to {to}", s.day_name), |d| {
@@ -1435,12 +1511,20 @@ fn dispatch(hub: &Hub, name: &str, args: &Value) -> Result<Value, String> {
             }
         }
         "workouts.start" => {
-            let day = date(a, "date")?;
+            let day = workout_date(hub, a)?;
             let day_id: Option<String> = opt(a, "day_id")?;
+            if day_id.is_none() && (!a["schedule_id"].is_null() || !a["original_date"].is_null()) {
+                return Err("Supply day_id from workouts.sessions to start an occurrence.".into());
+            }
             write(hub, name, a, format!("Start workout on {day}"), |d| {
-                let from = match &day_id {
-                    Some(id) => StartFrom::Day(id),
-                    None => StartFrom::Empty,
+                let session = match &day_id {
+                    Some(id) => programmes::session(d, a, day, id).map_err(Error::Invalid)?,
+                    None => None,
+                };
+                let from = match (&session, &day_id) {
+                    (Some(s), _) => StartFrom::Session(s),
+                    (None, Some(id)) => StartFrom::Day(id),
+                    (None, None) => StartFrom::Empty,
                 };
                 d.start_workout(from, day, chrono::Utc::now(), Source::Wren)
             })
@@ -1448,8 +1532,9 @@ fn dispatch(hub: &Hub, name: &str, args: &Value) -> Result<Value, String> {
         "workouts.add_set" => {
             let (w, x): (String, String) = (get(a, "workout_id")?, get(a, "exercise_id")?);
             let warm = opt(a, "warmup")?.unwrap_or(false);
+            let item: Option<String> = opt(a, "item_id")?;
             write(hub, name, a, "Add set".into(), |d| {
-                d.add_set(&w, &x, warm, Source::Wren)
+                d.add_set_for_item(&w, &x, item.as_deref(), warm, Source::Wren)
             })
         }
         "workouts.update_set" => {
@@ -1464,6 +1549,14 @@ fn dispatch(hub: &Hub, name: &str, args: &Value) -> Result<Value, String> {
             };
             write(hub, name, a, "Record set".into(), |d| {
                 d.update_set(&id, &s, Source::Wren)
+            })
+        }
+        "workouts.record_result" => {
+            let workout: String = get(a, "workout_id")?;
+            let item: String = get(a, "item_id")?;
+            let result: String = get(a, "result")?;
+            write(hub, name, a, "Record programme result".into(), |d| {
+                d.record_programme_result(&workout, &item, &result, Source::Wren)
             })
         }
         "workouts.finish" => {
@@ -1702,22 +1795,6 @@ fn dispatch(hub: &Hub, name: &str, args: &Value) -> Result<Value, String> {
                 |d| d.set_schedule(&input, Source::Wren),
             )
         }
-        "workouts.unskip_session" => {
-            let (day, day_id): (NaiveDate, String) = (get(a, "date")?, get(a, "day_id")?);
-            let s = db(hub)?
-                .sessions_on(day)
-                .map_err(e)?
-                .into_iter()
-                .find(|s| s.day_id == day_id)
-                .ok_or("No session for that program day on that date.")?;
-            write(
-                hub,
-                name,
-                a,
-                format!("Unskip {} on {day}", s.day_name),
-                |d| d.unskip_session(&s, Source::Wren),
-            )
-        }
         "workouts.add_exercise" | "workouts.remove_exercise" => {
             let (w, x): (String, String) = (get(a, "workout_id")?, get(a, "exercise_id")?);
             if name == "workouts.add_exercise" {
@@ -1727,22 +1804,24 @@ fn dispatch(hub: &Hub, name: &str, args: &Value) -> Result<Value, String> {
             } else {
                 // Removing an exercise deletes its sets: same limit as the delete tools.
                 let _gate = DELETE_GATE.lock().unwrap_or_else(|p| p.into_inner());
-                let ids: Vec<String> = wren::query_with(
-                    &mut reader(hub)?,
-                    "SELECT id FROM wren_workout_sets \
-                     WHERE workout_id = ?1 AND exercise_id = ?2 AND deleted_at IS NULL",
-                    &[&w, &x],
-                    Some(wren::QUERY_MAX_ROWS),
-                )?["rows"]
-                    .as_array()
-                    .map(|r| {
-                        r.iter()
-                            .filter_map(|v| v["id"].as_str().map(str::to_string))
-                            .collect()
+                let item: Option<String> = opt(a, "item_id")?;
+                let recent = recent_deletes(hub)?;
+                // Hold the DB lock from selection through mutation. An arriving
+                // set must never make this remove more than we counted.
+                let mut d = db(hub)?;
+                let ids: Vec<_> = d
+                    .workout_detail(&w)
+                    .map_err(e)?
+                    .exercises
+                    .into_iter()
+                    .filter(|ex| {
+                        ex.exercise_id == x
+                            && item.as_ref().is_none_or(|i| ex.item_id.as_ref() == Some(i))
                     })
-                    .unwrap_or_default();
+                    .flat_map(|ex| ex.sets.into_iter().map(|s| s.id))
+                    .collect();
                 let sets = ids.len();
-                if sets + recent_deletes(hub)? > BULK_LIMIT {
+                if sets + recent > BULK_LIMIT {
                     return Err(format!(
                         "That removes {sets} sets, over the limit Wren may delete without asking. \
                          Use workouts.delete_sets with their ids; the user will be asked."
@@ -1751,12 +1830,12 @@ fn dispatch(hub: &Hub, name: &str, args: &Value) -> Result<Value, String> {
                 // The removed sets are logged as `ids`, so they count toward the hourly limit.
                 let mut logged = a.clone();
                 logged["ids"] = json!(ids);
-                write(
-                    hub,
+                write_locked(
+                    &mut d,
                     name,
                     &logged,
                     "Remove exercise from workout".into(),
-                    |d| d.remove_exercise_from_workout(&w, &x, Source::Wren),
+                    |d| d.remove_workout_item(&w, &x, item.as_deref(), Source::Wren),
                 )
             }
         }
