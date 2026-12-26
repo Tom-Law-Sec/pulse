@@ -148,14 +148,15 @@ impl Db {
 
     /// Cached food for a barcode (offline lookup).
     pub fn food_by_barcode(&self, barcode: &str) -> Result<Option<Food>, Error> {
-        Ok(self
-            .conn
-            .query_row(
-                &format!("SELECT {FOOD_COLS} FROM foods WHERE barcode = ?1 AND deleted_at IS NULL"),
-                [barcode],
-                food_row,
-            )
-            .optional()?)
+        let mut query = self.conn.prepare_cached(&format!(
+            "SELECT {FOOD_COLS} FROM foods WHERE barcode = ?1 AND deleted_at IS NULL"
+        ))?;
+        for code in crate::off::barcode_variants(barcode) {
+            if let Some(food) = query.query_row([code], food_row).optional()? {
+                return Ok(Some(food));
+            }
+        }
+        Ok(None)
     }
 
     /// Stores (or refreshes) a product fetched from Open Food Facts. The raw JSON is kept for
@@ -171,6 +172,12 @@ impl Db {
             .barcode
             .clone()
             .ok_or_else(|| bad("A fetched product needs a barcode."))?;
+        // A refresh (or an in-flight lookup) must never replace a user label.
+        let barcode = match self.food_by_barcode(&barcode)? {
+            Some(food) if food.source == "custom" => return Ok(food),
+            Some(food) => food.data.barcode.unwrap_or(barcode),
+            None => barcode,
+        };
         let raw: String = raw_json.chars().take(200_000).collect();
         let now = now_utc();
         let tx = self.conn.transaction()?;

@@ -27,6 +27,7 @@ pub mod markdown;
 mod notes;
 mod nutrition;
 pub mod off;
+pub mod uk_foods;
 pub use finance::{ImportMeta, valid_currency, validate_tx};
 pub use nutrition::{portion, validate_food};
 pub mod http_body;

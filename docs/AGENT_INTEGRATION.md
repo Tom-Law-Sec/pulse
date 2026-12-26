@@ -40,3 +40,7 @@ interface reads the `access` field of `GET /v1/ops/stop`. Both submit changes
 through the authenticated chat command handler and read back the effective mode.
 The model can inspect the policy with `access.status`. It cannot set its own mode.
 Update the hub and executor together before enabling the picker.
+
+## UK food references
+
+The read-only tool `nutrition.uk_foods` takes a `query` such as `porridge oats` and returns up to six [CoFID](../crates/pulse-core/data/cofid/README.md) suggestions locally. Values are per 100 g and missing nutrients remain unknown. No reference result has a barcode or identifies a branded product. Check the packet before creating a food with `nutrition.create_food`. Saved products and custom barcode associations are available through `wren_foods` after sync.

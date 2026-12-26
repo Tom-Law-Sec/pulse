@@ -1,7 +1,7 @@
 //! Health tab: a day view (date strip) with calories and macros vs targets and the meal log.
 //! Per docs/ADDON_HEALTH_TODAY.md it also shows scheduled sessions, logged workouts and imported
 //! activities for the day (workouts_ui::health_section), under a one-line summary.
-//! Food data shown here comes from Open Food Facts or the user: always rendered as text.
+//! Food names and brands from the catalogue or the user are always rendered as text.
 
 use crate::components::{
     Banner, Button, Card, Chip, ErrorState, IconButton, Loading, Sheet, TextField, Tone, Variant,
@@ -559,6 +559,29 @@ pub fn slot_for_now() -> MealSlot {
     }
 }
 
+/// Keep the scanned digits (including leading zeros) when using a different
+/// product as a template. Only the backend validates codes for online lookup.
+fn scanned_digits(input: &str) -> Option<String> {
+    let digits: String = input
+        .chars()
+        .filter(|c| !c.is_whitespace() && *c != '-')
+        .collect();
+    ((1..=14).contains(&digits.len()) && digits.bytes().all(|c| c.is_ascii_digit()))
+        .then_some(digits)
+}
+
+fn food_template(code: String, data: Option<FoodData>) -> FoodData {
+    let mut food = data.unwrap_or_else(|| FoodData {
+        barcode: None,
+        name: String::new(),
+        brand: None,
+        per_100g: Nutrients::default(),
+        serving_g: None,
+    });
+    food.barcode = Some(code).filter(|c| !c.is_empty());
+    food
+}
+
 #[component]
 pub fn FoodAddScreen(date: NaiveDate, meal_slot: MealSlot) -> impl IntoView {
     let ctx = use_ctx();
@@ -569,7 +592,30 @@ pub fn FoodAddScreen(date: NaiveDate, meal_slot: MealSlot) -> impl IntoView {
     let busy = RwSignal::new(false);
     let picked = RwSignal::new(None::<Food>);
     let custom_open = RwSignal::new(false);
-    let custom_barcode = RwSignal::new(String::new());
+    let draft = RwSignal::new(food_template(String::new(), None));
+    let missed = RwSignal::new(None::<(String, Option<String>)>);
+    let pending = Signal::derive(move || {
+        missed
+            .get()
+            .filter(|(code, _)| scanned_digits(&barcode.get()).as_ref() == Some(code))
+    });
+    let review = move |data: Option<FoodData>| {
+        let code = pending
+            .get_untracked()
+            .map(|(code, _)| code)
+            .unwrap_or_default();
+        draft.set(food_template(code, data));
+        custom_open.set(true);
+    };
+    Effect::new(move |_| {
+        if picked.with(Option::is_some) {
+            missed.set(None);
+        }
+    });
+    Effect::new(move |_| {
+        query.track();
+        online.set(None);
+    });
     let quick =
         LocalResource::new(move || async move { ipc::call0::<QuickFoods>("foods_quick").await });
     let local = LocalResource::new(move || {
@@ -582,7 +628,22 @@ pub fn FoodAddScreen(date: NaiveDate, meal_slot: MealSlot) -> impl IntoView {
             }
         }
     });
+    let uk = LocalResource::new(move || {
+        let q = query.get();
+        async move {
+            if q.trim().chars().count() < 2 {
+                Ok(Vec::new())
+            } else {
+                ipc::call::<_, Vec<FoodData>>("food_search_uk", &json!({ "q": q })).await
+            }
+        }
+    });
     let lookup = move |code: String| {
+        if busy.get_untracked() {
+            return;
+        }
+        barcode.set(code.clone());
+        missed.set(None);
         busy.set(true);
         spawn_local(async move {
             let r = ipc::call::<_, BarcodeResult>(
@@ -590,22 +651,21 @@ pub fn FoodAddScreen(date: NaiveDate, meal_slot: MealSlot) -> impl IntoView {
                 &json!({ "barcode": code, "refresh": false }),
             )
             .await;
-            busy.try_set(false);
+            if busy.try_set(false).is_some() || barcode.get_untracked() != code {
+                return;
+            }
             match r {
                 Ok(BarcodeResult { food: Some(f), .. }) => picked.set(Some(f)),
-                Ok(BarcodeResult {
-                    food: None,
-                    barcode,
-                    ..
-                }) => {
-                    toast(
-                        ctx,
-                        "Open Food Facts doesn't know this product. Add it as your own food.",
-                    );
-                    custom_barcode.set(barcode);
-                    custom_open.set(true);
+                Ok(BarcodeResult { barcode, .. }) => {
+                    missed.set(Some((scanned_digits(&code).unwrap_or(barcode), None)));
                 }
-                Err(e) => ctx.error(e),
+                Err(e) => {
+                    if let Some(code) = scanned_digits(&code) {
+                        missed.set(Some((code, Some(e))));
+                    } else {
+                        ctx.error(e);
+                    }
+                }
             }
         })
     };
@@ -614,8 +674,9 @@ pub fn FoodAddScreen(date: NaiveDate, meal_slot: MealSlot) -> impl IntoView {
         busy.set(true);
         spawn_local(async move {
             let r = ipc::call::<_, Vec<FoodData>>("food_search_online", &json!({ "q": q })).await;
-            busy.try_set(false);
-            online.set(Some(r));
+            if busy.try_set(false).is_none() && query.get_untracked() == q {
+                online.set(Some(r));
+            }
         })
     };
     let food_row = move |f: Food| {
@@ -633,18 +694,31 @@ pub fn FoodAddScreen(date: NaiveDate, meal_slot: MealSlot) -> impl IntoView {
             }
         );
         view! {
-            <button class="row" on:click=move |_| picked.set(Some(f.clone()))>
-                <span class="row-text"><span class="row-title">{title}</span><span class="row-sub">{sub}</span></span>
+            <button class="row" disabled=move || busy.get() on:click=move |_| {
+                if pending.get_untracked().is_some_and(|(code, _)| f.data.barcode.as_ref() != Some(&code)) {
+                    review(Some(f.data.clone()));
+                } else {
+                    picked.set(Some(f.clone()));
+                }
+            }>
+                <span class="row-text"><span class="row-title">{title}</span><span class="row-sub">{sub}</span>
+                    {move || pending.get().map(|_| view! { <span class="row-sub">"Review for scanned barcode"</span> })}
+                </span>
             </button>
         }
     };
     let scan = move || {
+        if busy.get_untracked() {
+            return;
+        }
+        busy.set(true);
         leptos::task::spawn_local(async move {
-            match ipc::call0::<Option<String>>("barcode_scan").await {
-                Ok(Some(code)) => {
-                    barcode.set(code.clone());
-                    lookup(code);
-                }
+            let result = ipc::call0::<Option<String>>("barcode_scan").await;
+            if busy.try_set(false).is_some() {
+                return;
+            }
+            match result {
+                Ok(Some(code)) => lookup(code),
                 Ok(None) => {}
                 Err(e) => ctx.error(e),
             }
@@ -668,20 +742,38 @@ pub fn FoodAddScreen(date: NaiveDate, meal_slot: MealSlot) -> impl IntoView {
                     <Button variant=Variant::Secondary busy=Signal::derive(move || busy.get()) on_click=Callback::new(move |_| lookup(barcode.get_untracked()))>"Look up"</Button>
                 </div>
             </Card>
+            {move || pending.get().map(|(code, issue)| {
+                let info = issue.unwrap_or_else(|| "No exact match found.".to_string());
+                view! {
+                    <Card title="Save this barcode">
+                        <div class="stack">
+                            <p role="status">{info}" · "{code}</p>
+                            <p class="muted t-sm">"Search by name or choose a saved food below. Check the label before saving. Next time you can scan this pack offline."</p>
+                            <div class="chips">
+                                <Button small=true variant=Variant::Secondary disabled=busy on_click=Callback::new(move |_| review(None))>"Enter label"</Button>
+                                <Button small=true variant=Variant::Ghost on_click=Callback::new(move |_| {
+                                    missed.set(None);
+                                    barcode.set(String::new());
+                                })>"Clear barcode"</Button>
+                            </div>
+                        </div>
+                    </Card>
+                }
+            })}
             <section class="section">
-                <TextField label="Search foods" value=query placeholder="Saved and recent foods"/>
+                <TextField label="Search foods" value=query placeholder="Food name or brand"/>
                 {move || match local.get() {
                     Some(Ok(v)) if !v.is_empty() => view! { <div class="list">{v.into_iter().map(food_row).collect_view()}</div> }.into_any(),
                     _ => ().into_any(),
                 }}
                 <Show when=move || query.with(|q| q.trim().chars().count() >= 2)>
                     <Button variant=Variant::Secondary busy=Signal::derive(move || busy.get()) on_click=Callback::new(search_online)>
-                        {move || format!("Search Open Food Facts for “{}”", query.get().trim())}
+                        {move || format!("Search online for “{}”", query.get().trim())}
                     </Button>
                 </Show>
                 {move || online.get().map(|r| match r {
                     Err(e) => view! { <Banner tone=Tone::Warn>{e}</Banner> }.into_any(),
-                    Ok(v) if v.is_empty() => view! { <p class="muted t-sm">"No matches on Open Food Facts."</p> }.into_any(),
+                    Ok(v) if v.is_empty() => view! { <p class="muted t-sm">"No matches. Try a shorter name or the brand."</p> }.into_any(),
                     Ok(v) => view! {
                         <div class="list">
                             {v.into_iter().map(|f| {
@@ -689,8 +781,16 @@ pub fn FoodAddScreen(date: NaiveDate, meal_slot: MealSlot) -> impl IntoView {
                                 let title = match &f.brand { Some(b) => format!("{} · {b}", f.name), None => f.name.clone() };
                                 let sub = format!("{} per 100 g · {code}", fmt_opt(f.per_100g.kcal, "kcal"));
                                 view! {
-                                    <button class="row" on:click=move |_| lookup(code.clone())>
-                                        <span class="row-text"><span class="row-title">{title}</span><span class="row-sub">{sub}</span></span>
+                                    <button class="row" disabled=move || busy.get() on:click=move |_| {
+                                        if pending.get_untracked().is_some() {
+                                            review(Some(f.clone()));
+                                        } else {
+                                            lookup(code.clone());
+                                        }
+                                    }>
+                                        <span class="row-text"><span class="row-title">{title}</span><span class="row-sub">{sub}</span>
+                                            {move || pending.get().map(|_| view! { <span class="row-sub">"Review for scanned barcode"</span> })}
+                                        </span>
                                     </button>
                                 }
                             }).collect_view()}
@@ -698,6 +798,29 @@ pub fn FoodAddScreen(date: NaiveDate, meal_slot: MealSlot) -> impl IntoView {
                         <p class="muted t-sm">"Data from Open Food Facts (ODbL)."</p>
                     }.into_any(),
                 })}
+                {move || match uk.get() {
+                    Some(Ok(v)) if !v.is_empty() => view! {
+                        <div class="stack">
+                            <h3 class="section-title">"UK reference foods"</h3>
+                            <p class="muted t-sm">"CoFID · typical values per 100 g. Check your label."</p>
+                            <div class="list">
+                                {v.into_iter().take(6).map(|f| {
+                                    let name = f.name.clone();
+                                    let energy = fmt_opt(f.per_100g.kcal, "kcal");
+                                    view! {
+                                        <button class="row" disabled=move || busy.get() on:click=move |_| review(Some(f.clone()))>
+                                            <span class="row-text"><span class="row-title">{name}</span>
+                                                <span class="row-sub">{energy}" · Review and edit"</span>
+                                            </span>
+                                        </button>
+                                    }
+                                }).collect_view()}
+                            </div>
+                        </div>
+                    }.into_any(),
+                    Some(Err(e)) => view! { <Banner tone=Tone::Warn>{e}</Banner> }.into_any(),
+                    _ => ().into_any(),
+                }}
             </section>
             {move || quick.get().and_then(Result::ok).map(|q| view! {
                 {(!q.frequent.is_empty()).then(|| view! {
@@ -707,10 +830,10 @@ pub fn FoodAddScreen(date: NaiveDate, meal_slot: MealSlot) -> impl IntoView {
                     <section class="section"><h3 class="section-title">"Recent"</h3><div class="list">{q.recent.into_iter().map(food_row).collect_view()}</div></section>
                 })}
             })}
-            <Button variant=Variant::Ghost on_click=Callback::new(move |_| { custom_barcode.set(String::new()); custom_open.set(true) })>"Create your own food"</Button>
+            <Button variant=Variant::Ghost disabled=busy on_click=Callback::new(move |_| review(None))>"Create your own food"</Button>
         </div>
         <PortionSheet food=picked date=date meal_slot=slot/>
-        <CustomFoodSheet open=custom_open barcode=custom_barcode picked=picked/>
+        <CustomFoodSheet open=custom_open draft=draft picked=picked/>
     }
 }
 
@@ -808,7 +931,9 @@ fn PortionSheet(
         busy.set(true);
         spawn_local(async move {
             let r = ipc::call::<_, String>("meal_add", &json!({ "input": input })).await;
-            busy.try_set(false);
+            if busy.try_set(false).is_some() {
+                return;
+            }
             match r {
                 Ok(_) => {
                     open.set(false);
@@ -861,18 +986,46 @@ fn PortionSheet(
 #[component]
 fn CustomFoodSheet(
     open: RwSignal<bool>,
-    barcode: RwSignal<String>,
+    draft: RwSignal<FoodData>,
     picked: RwSignal<Option<Food>>,
 ) -> impl IntoView {
     let ctx = use_ctx();
+    let barcode = RwSignal::new(String::new());
     let name = RwSignal::new(String::new());
     let brand = RwSignal::new(String::new());
     let fields: [RwSignal<String>; 7] = std::array::from_fn(|_| RwSignal::new(String::new()));
     let [kcal, protein, carbs, sugar, fat, salt, serving] = fields;
     let busy = RwSignal::new(false);
+    Effect::new(move |_| {
+        if !open.get() {
+            return;
+        }
+        let data = draft.get_untracked();
+        barcode.set(data.barcode.unwrap_or_default());
+        name.set(data.name);
+        brand.set(data.brand.unwrap_or_default());
+        let n = data.per_100g;
+        let values = [
+            n.kcal,
+            n.protein,
+            n.carbs,
+            n.sugar,
+            n.fat,
+            n.salt,
+            data.serving_g,
+        ];
+        for (field, value) in fields.into_iter().zip(values) {
+            field.set(value.map(|x| x.to_string()).unwrap_or_default());
+        }
+    });
     let save = move |_| {
         if busy.get_untracked() {
             return;
+        }
+        if fields.iter().any(|field| {
+            field.with_untracked(|value| !value.trim().is_empty() && num(value).is_none())
+        }) {
+            return ctx.error("Enter a number for each known value or leave it blank.".into());
         }
         let data = FoodData {
             barcode: Some(barcode.get_untracked().trim().to_string()).filter(|b| !b.is_empty()),
@@ -891,15 +1044,12 @@ fn CustomFoodSheet(
         busy.set(true);
         spawn_local(async move {
             let r = ipc::call::<_, Food>("food_create_custom", &json!({ "data": data })).await;
-            busy.try_set(false);
+            if busy.try_set(false).is_some() || !open.get_untracked() {
+                return;
+            }
             match r {
                 Ok(f) => {
                     open.set(false);
-                    name.set(String::new());
-                    brand.set(String::new());
-                    for s in fields {
-                        s.set(String::new());
-                    }
                     picked.set(Some(f));
                 }
                 Err(e) => ctx.error(e),
@@ -907,12 +1057,26 @@ fn CustomFoodSheet(
         })
     };
     view! {
-        <Sheet open=open title="Your own food">
+        <Sheet open=open title=Signal::derive(move || {
+            draft.with(|d| if d.barcode.is_some() || !d.name.is_empty() {
+                "Check the pack".to_string()
+            } else {
+                "Your own food".to_string()
+            })
+        })>
             <div class="stack">
+                {move || draft.with(|d| d.barcode.clone()).map(|code| view! {
+                    <p class="t-sm">"Save for barcode "{code}" so you can scan it again offline."</p>
+                })}
+                <Show when=move || draft.with(|d| !d.name.is_empty())>
+                    <p class="muted t-sm">"Check the name, serving size and values against the pack. Edit anything that differs."</p>
+                </Show>
                 <TextField label="Name" value=name placeholder="e.g. Mum's lasagne"/>
                 <TextField label="Brand (optional)" value=brand/>
-                <TextField label="Barcode (optional)" value=barcode inputmode="numeric"/>
-                <p class="muted t-sm">"Per 100 g. Leave unknown values empty: they show as unknown, not 0."</p>
+                <Show when=move || draft.with(|d| d.barcode.is_none())>
+                    <TextField label="Barcode (optional)" value=barcode inputmode="numeric"/>
+                </Show>
+                <p class="muted t-sm">"Per 100 g. Leave unknown values blank."</p>
                 <div class="two-col">
                     <TextField label="Energy (kcal)" value=kcal inputmode="decimal"/>
                     <TextField label="Protein (g)" value=protein inputmode="decimal"/>
@@ -931,6 +1095,37 @@ fn CustomFoodSheet(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_template_keeps_the_scanned_code_and_preserves_unknown_nutrients() {
+        let code = scanned_digits(" 0 123-4567 ").unwrap();
+        let mut template = food_template("96385074".into(), None);
+        template.name = "Cereal".into();
+        template.per_100g.kcal = Some(370.0);
+        template.per_100g.salt = Some(0.0);
+        let draft = food_template(code, Some(template));
+        assert_eq!(draft.barcode.as_deref(), Some("01234567"));
+        assert_eq!(draft.name, "Cereal");
+        assert_eq!(draft.per_100g.kcal, Some(370.0));
+        assert_eq!(draft.per_100g.salt, Some(0.0));
+        assert!(draft.per_100g.sugar.is_none());
+        assert!(draft.serving_g.is_none());
+    }
+
+    #[test]
+    fn ordinary_reference_food_review_does_not_invent_a_barcode() {
+        assert!(scanned_digits("12ab").is_none());
+        assert!(scanned_digits(" - ").is_none());
+        assert!(scanned_digits("012345678901234").is_none());
+        let mut reference = food_template(String::new(), None);
+        reference.name = "Apples".into();
+        let draft = food_template(String::new(), Some(reference));
+        assert_eq!(draft.name, "Apples");
+        assert!(draft.barcode.is_none());
+        let fresh = food_template("96385074".into(), None);
+        assert!(fresh.name.is_empty());
+        assert_eq!(fresh.per_100g, Nutrients::default());
+    }
 
     #[test]
     fn today_is_not_remembered_as_a_fixed_date() {

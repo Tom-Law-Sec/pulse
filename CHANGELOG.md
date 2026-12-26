@@ -2,7 +2,11 @@
 
 ## 0.1.16
 
-Security and reliability patch for Android and the optional self-hosted hub.
+Security, reliability and UK grocery scanning for Android and the optional self-hosted hub.
+
+- Added GS1 Digital Link QR and GS1 Data Matrix scanning alongside the existing EAN and UPC formats.
+- Added exact barcode fallback using the Open Food Facts search index, English product names and UK-first search ranking.
+- Added 2,856 offline UK food references. If a pack is missing, review a suggestion against its label and save it under the scanned barcode for reuse offline.
 
 - Updated ammonia to 4.2.7 for [RUSTSEC-2026-0716](https://rustsec.org/advisories/RUSTSEC-2026-0716.html). Notes and Wren use it to sanitize rendered text.
 - Protected Wren notification actions while the phone is locked and cleared stale notifications when disconnecting a hub.

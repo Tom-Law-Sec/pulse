@@ -6,6 +6,12 @@ Pulse is a local-first Android app for daily planning, habits, workouts, nutriti
 
 **[Pulse 0.1.16 security prerelease](https://github.com/Tom-Law-Sec/pulse/releases/tag/v0.1.16)** updates the HTML sanitizer used by Notes and Wren, protects notification actions and improves sync and News. Install it over Pulse 0.1.9 through 0.1.15 or Pulse Preview 0.1.8. Pulse 0.1.7 remains a separate app with its own local data. Both apps use the name Pulse.
 
+## Food scanning
+
+Scan a linear barcode, GS1 Digital Link QR or GS1 Data Matrix. Pulse checks saved foods first. On a miss it sends the product code to [Open Food Facts](https://world.openfoodfacts.org/) and can check its search index for an exact match. A scanned link is never opened. Only submitting an online name search sends your search words.
+
+If the product is missing, search by name. Use a saved food, a similar product or one of 2,856 [UK reference foods](crates/pulse-core/data/cofid/README.md) to start your entry. Check the per-100 g values against the packet and save. Pulse remembers that barcode for future offline scans. Reference values are generic estimates and can differ from a branded product. Retailer-specific codes can also differ across shops. Confirm the name and pack before logging.
+
 ## Screenshots
 
 The app with its built-in demo data.

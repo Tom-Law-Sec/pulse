@@ -503,6 +503,7 @@ fn every_user_action_has_a_wren_tool() {
         ("workout_set_duration", "workouts.set_duration"),
         ("activity_merge", "workouts.merge_activity"),
         ("activity_unmerge", "workouts.unmerge_activity"),
+        ("food_search_uk", "nutrition.uk_foods"),
         ("food_create_custom", "nutrition.create_food"),
         ("meal_add", "nutrition.log_meal"),
         ("meal_update", "nutrition.update_meal"),
@@ -1094,4 +1095,15 @@ fn access_ask_changes_need_one_real_answer() {
         call(&h, "access.status", &json!({})).unwrap()["mode"],
         "review"
     );
+}
+
+#[test]
+fn wren_searches_uk_foods_without_creating_a_product() {
+    let h = hub("uk_foods");
+    let before = count(&h, "SELECT count(*) AS n FROM wren_foods");
+    let reply = call(&h, "nutrition.uk_foods", &json!({"query":"milk"})).unwrap();
+    let rows = data(&reply).as_array().unwrap();
+    assert!(!rows.is_empty() && rows.len() <= 6);
+    assert!(rows.iter().all(|r| r["barcode"].is_null()));
+    assert_eq!(before, count(&h, "SELECT count(*) AS n FROM wren_foods"));
 }

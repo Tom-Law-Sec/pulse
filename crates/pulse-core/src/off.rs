@@ -1,20 +1,16 @@
-//! Open Food Facts client. The only HTTP in M3, and it goes to exactly one host.
-//!
-//! - Host allowlist enforced here: the production base URL is a constant, redirects are only
-//!   followed while they stay on that host, and responses are capped at 2 MB.
-//! - Product reads: `GET /api/v2/product/{barcode}?fields=…`. Not-found is HTTP 200 with
-//!   `status: 0`. Search (explicit submit only): legacy `/cgi/search.pl`, the only full-text
-//!   search OFF offers. OFF limits: 15 product reads and 10 searches per minute per IP.
-//! - Missing nutrients stay `None` (never 0). kJ-only energy converts at 4.184 kJ per kcal.
+//! Open Food Facts product reads and search. Only the two fixed HTTPS origins
+//! below are used in production. Redirects must stay on the original origin.
+//! Responses are capped at 2 MiB. Search runs only on explicit submit or scan.
+//! Missing nutrients stay unknown. kJ-only energy converts at 4.184 kJ per kcal.
 
 use pulse_types::{FoodData, Nutrients};
 use serde_json::Value;
 use std::time::Duration;
 
 pub const OFF_BASE: &str = "https://world.openfoodfacts.org";
+const SEARCH_BASE: &str = "https://search.openfoodfacts.org";
 const MAX_BODY: usize = 2 * 1024 * 1024;
-const FIELDS: &str =
-    "code,product_name,brands,nutriments,serving_size,serving_quantity,serving_quantity_unit";
+const FIELDS: &str = "code,product_name,product_name_en,generic_name_en,generic_name,brands,nutriments,serving_size,serving_quantity,serving_quantity_unit,countries_tags";
 
 #[derive(Debug, thiserror::Error, PartialEq)]
 pub enum OffError {
@@ -79,6 +75,45 @@ pub fn normalise_barcode(s: &str) -> Result<String, OffError> {
     if ok { Ok(s) } else { Err(OffError::BadBarcode) }
 }
 
+/// Only valid GTINs can be padded to the same 14 digits. Never remove weight,
+/// price or retailer-specific digits. Preserve an exact match ahead of aliases.
+pub fn barcode_variants(input: &str) -> Vec<String> {
+    let literal: String = input
+        .chars()
+        .filter(|c| !c.is_whitespace() && *c != '-')
+        .collect();
+    if !(1..=14).contains(&literal.len()) || !literal.bytes().all(|b| b.is_ascii_digit()) {
+        return Vec::new();
+    }
+    let mut out = vec![literal.clone()];
+    let Ok(normal) = normalise_barcode(&literal) else {
+        return out; // A user-defined code is local only.
+    };
+    let padded = format!("{normal:0>14}");
+    for size in [normal.len(), 13, 12, 8, 14] {
+        let (prefix, code) = padded.split_at(14 - size);
+        if prefix.bytes().all(|b| b == b'0')
+            && !out.iter().any(|s| s == code)
+            && normalise_barcode(code).as_deref() == Ok(code)
+        {
+            out.push(code.into());
+        }
+    }
+    out
+}
+
+/// Prefer the retail form of a zero-padded GTIN from a GS1 label. Limit
+/// fallback to one equivalent identifier, and count both against the quota.
+pub fn lookup_codes(input: &str) -> Result<Vec<String>, OffError> {
+    let code = normalise_barcode(input)?;
+    let mut variants = barcode_variants(&code);
+    if code.len() == 14 && code.starts_with('0') {
+        variants.rotate_left(1);
+    }
+    variants.truncate(2);
+    Ok(variants)
+}
+
 pub fn kj_to_kcal(kj: f64) -> f64 {
     kj / 4.184
 }
@@ -121,8 +156,20 @@ pub fn parse_product(p: &Value, barcode: &str) -> Option<FoodData> {
         .filter(|q| *q > 0.0 && matches!(serving_unit, None | Some("g") | Some("ml")));
     Some(FoodData {
         barcode: Some(barcode.to_string()),
-        name: text(p.get("product_name"))?,
-        brand: text(p.get("brands")),
+        name: [
+            "product_name_en",
+            "product_name",
+            "generic_name_en",
+            "generic_name",
+        ]
+        .into_iter()
+        .find_map(|k| text(p.get(k)))?,
+        brand: text(p.get("brands")).or_else(|| {
+            p.get("brands")?.as_array()?.iter().find_map(|brand| {
+                let name = text(Some(brand))?;
+                Some(name.strip_prefix("xx:").unwrap_or(&name).to_string())
+            })
+        }),
         per_100g: Nutrients {
             kcal,
             protein: g("proteins_100g"),
@@ -203,10 +250,6 @@ impl OffClient {
     }
 
     fn build(base: &str, contact: Option<&str>) -> Result<Self, OffError> {
-        let allowed = reqwest::Url::parse(base)
-            .ok()
-            .and_then(|u| u.host_str().map(str::to_string))
-            .ok_or(OffError::BadResponse)?;
         let contact = contact
             .map(|c| {
                 c.chars()
@@ -217,14 +260,23 @@ impl OffClient {
             .filter(|c| !c.trim().is_empty());
         let ua = match contact {
             Some(c) => format!("Pulse/{} (personal use; {c})", env!("CARGO_PKG_VERSION")),
-            None => format!("Pulse/{} (personal use)", env!("CARGO_PKG_VERSION")),
+            None => format!(
+                "Pulse/{} (Android; https://github.com/Tom-Law-Sec/pulse)",
+                env!("CARGO_PKG_VERSION")
+            ),
         };
         let http = reqwest::Client::builder()
             .user_agent(ua)
             .connect_timeout(Duration::from_secs(10))
             .timeout(Duration::from_secs(20))
             .redirect(reqwest::redirect::Policy::custom(move |a| {
-                if a.url().host_str() == Some(allowed.as_str()) && a.previous().len() < 3 {
+                if a.previous()
+                    .first()
+                    .is_some_and(|first| first.origin() == a.url().origin())
+                    && a.url().username().is_empty()
+                    && a.url().password().is_none()
+                    && a.previous().len() < 3
+                {
                     a.follow()
                 } else {
                     a.stop()
@@ -239,7 +291,7 @@ impl OffClient {
     }
 
     async fn get_json(&self, url: &str) -> Result<Value, OffError> {
-        let mut resp = self
+        let resp = self
             .http
             .get(url)
             .send()
@@ -251,13 +303,12 @@ impl OffClient {
             404 => return Ok(Value::Null),
             _ => return Err(OffError::BadResponse),
         }
-        let mut body = Vec::new();
-        while let Some(chunk) = resp.chunk().await.map_err(|_| OffError::Network)? {
-            body.extend_from_slice(&chunk);
-            if body.len() > MAX_BODY {
-                return Err(OffError::BadResponse);
-            }
-        }
+        let body = crate::http_body::read(resp, MAX_BODY)
+            .await
+            .map_err(|e| match e {
+                crate::http_body::ReadError::Transport(_) => OffError::Network,
+                crate::http_body::ReadError::TooLarge => OffError::BadResponse,
+            })?;
         serde_json::from_slice(&body).map_err(|_| OffError::BadResponse)
     }
 
@@ -276,33 +327,81 @@ impl OffClient {
         let Some(p) = v.get("product") else {
             return Ok(None);
         };
+        // Never attach another product to a scan. OFF may represent UPCs
+        // with different leading zeroes, which still identify the same GTIN.
+        let accepted = barcode_variants(&code);
+        for returned in [v.get("code"), p.get("code")].into_iter().flatten() {
+            if !returned
+                .as_str()
+                .is_some_and(|s| accepted.iter().any(|v| v == s))
+            {
+                return Err(OffError::BadResponse);
+            }
+        }
         Ok(parse_product(p, &code).map(|f| (f, p.to_string())))
     }
 
-    /// Full-text search, for an explicit submit only (OFF allows 10 searches a minute).
+    /// Secondary index for a scan that missed the product catalogue. A fuzzy
+    /// hit or a similar pack is never accepted automatically.
+    pub async fn search_barcode(
+        &self,
+        barcode: &str,
+    ) -> Result<Option<(FoodData, String)>, OffError> {
+        let code = normalise_barcode(barcode)?;
+        let variants = barcode_variants(&code);
+        let matches = self.search(&code).await?;
+        Ok(matches
+            .into_iter()
+            .find(|(food, _)| food.barcode.as_ref().is_some_and(|b| variants.contains(b))))
+    }
+
+    /// The indexed search endpoint returns hits, with brands and countries
+    /// as arrays. An older installation can still answer the legacy request.
     pub async fn search(&self, query: &str) -> Result<Vec<(FoodData, String)>, OffError> {
         let q = query.trim();
-        if q.is_empty() {
+        if q.is_empty() || q.len() > 512 {
             return Ok(Vec::new());
         }
+        let index = if self.base == OFF_BASE {
+            SEARCH_BASE
+        } else {
+            &self.base
+        };
+        let fields = format!("{FIELDS},countries");
         let url = reqwest::Url::parse_with_params(
-            &format!("{}/cgi/search.pl", self.base),
-            &[
-                ("search_terms", q),
-                ("search_simple", "1"),
-                ("action", "process"),
-                ("json", "1"),
-                ("page_size", "20"),
-                ("fields", FIELDS),
-            ],
+            &format!("{index}/search"),
+            &[("q", q), ("page_size", "20"), ("fields", fields.as_str())],
         )
         .map_err(|_| OffError::BadResponse)?;
-        let v = self.get_json(url.as_str()).await?;
-        let products = v
-            .get("products")
+        let mut v = self.get_json(url.as_str()).await?;
+        if v.is_null() {
+            let legacy = reqwest::Url::parse_with_params(
+                &format!("{}/cgi/search.pl", self.base),
+                &[
+                    ("search_terms", q),
+                    ("search_simple", "1"),
+                    ("action", "process"),
+                    ("json", "1"),
+                    ("page_size", "20"),
+                    ("fields", FIELDS),
+                ],
+            )
+            .map_err(|_| OffError::BadResponse)?;
+            v = self.get_json(legacy.as_str()).await?;
+        }
+        let mut products = v
+            .get("hits")
+            .or_else(|| v.get("products"))
             .and_then(Value::as_array)
             .cloned()
-            .unwrap_or_default();
+            .ok_or(OffError::BadResponse)?;
+        // A UK product is easier to find without hiding imported foods.
+        products.sort_by_key(|p| {
+            !p.get("countries")
+                .or_else(|| p.get("countries_tags"))
+                .and_then(Value::as_array)
+                .is_some_and(|tags| tags.iter().any(|t| t == "en:united-kingdom"))
+        });
         Ok(products
             .iter()
             .filter_map(|p| {
@@ -310,6 +409,7 @@ impl OffClient {
                 let code = normalise_barcode(code).ok()?;
                 parse_product(p, &code).map(|f| (f, p.to_string()))
             })
+            .take(20)
             .collect())
     }
 }

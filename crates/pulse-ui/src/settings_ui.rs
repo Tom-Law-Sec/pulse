@@ -408,7 +408,7 @@ struct Crate {
 
 /// Data and assets that ship in, or are fetched by, the app. Terms checked against each
 /// project's own licence page (M6).
-const DATA: [(&str, &str); 5] = [
+const DATA: [(&str, &str); 6] = [
     (
         "Lucide icons",
         "ISC License; icons derived from Feather under the MIT License. © Lucide Icons and Contributors, © Cole Bemis.",
@@ -424,6 +424,10 @@ const DATA: [(&str, &str); 5] = [
     (
         "Open Food Facts",
         "Database: Open Database License (ODbL 1.0). Contents: Database Contents License (DbCL 1.0). Images: CC BY-SA 3.0. Data © Open Food Facts contributors, openfoodfacts.org.",
+    ),
+    (
+        "UK food composition (CoFID 2021)",
+        "© Crown copyright 2021. Contains public sector information licensed under the Open Government Licence v3.0. https://www.nationalarchives.gov.uk/doc/open-government-licence/version/3/",
     ),
     ("Pulse", "GPL-3.0-or-later."),
 ];

@@ -13,7 +13,7 @@ async fn server_with(code: &str, body: serde_json::Value) -> MockServer {
     let s = MockServer::start().await;
     Mock::given(method("GET"))
         .and(path(format!("/api/v2/product/{code}")))
-        .and(query_param("fields", "code,product_name,brands,nutriments,serving_size,serving_quantity,serving_quantity_unit"))
+        .and(query_param("fields", "code,product_name,product_name_en,generic_name_en,generic_name,brands,nutriments,serving_size,serving_quantity,serving_quantity_unit,countries_tags"))
         .respond_with(ResponseTemplate::new(200).set_body_json(body))
         .mount(&s)
         .await;
@@ -223,4 +223,108 @@ async fn live_open_food_facts() {
     );
     assert!(f.name.to_lowercase().contains("nutella"));
     assert!(f.per_100g.kcal.is_some_and(|k| (400.0..700.0).contains(&k)));
+}
+
+#[test]
+fn aliases_preserve_identity_and_private_codes_stay_local() {
+    use pulse_core::off::{barcode_variants, lookup_codes};
+    assert_eq!(lookup_codes("05000119115881").unwrap()[0], "5000119115881");
+    assert_eq!(
+        lookup_codes("036000291452").unwrap(),
+        ["036000291452", "0036000291452"]
+    );
+    assert_eq!(barcode_variants("0241"), ["0241"]);
+    assert!(lookup_codes("0241").is_err());
+    assert!(lookup_codes("5000119115882").is_err());
+    assert!(barcode_variants("garbage").is_empty());
+    assert_eq!(barcode_variants("14056390227457"), ["14056390227457"]);
+}
+
+#[tokio::test]
+async fn english_and_generic_names_rescue_incomplete_product_records() {
+    for name in ["product_name_en", "generic_name_en", "generic_name"] {
+        let s = server_with(
+            NUTELLA,
+            json!({"status":1, "product":{"code":"03017620422003",
+            "product_name":" ",(name):"Test spread","nutriments":{"proteins_100g":4}}}),
+        )
+        .await;
+        let (f, _) = client(&s).product(NUTELLA).await.unwrap().unwrap();
+        assert_eq!(f.name, "Test spread");
+        assert_eq!(f.per_100g.kcal, None);
+    }
+    let s = server_with(
+        NUTELLA,
+        json!({"status":1,"product":{"code":"96385074","product_name":"Wrong item"}}),
+    )
+    .await;
+    assert_eq!(
+        client(&s).product(NUTELLA).await,
+        Err(OffError::BadResponse)
+    );
+}
+
+#[tokio::test]
+async fn search_prefers_uk_without_hiding_other_products() {
+    let s = MockServer::start().await;
+    Mock::given(method("GET")).respond_with(ResponseTemplate::new(200).set_body_json(json!({"products":[
+        {"code":NUTELLA,"product_name":"Spread"},
+        {"code":"96385074","generic_name_en":"Local spread","countries_tags":["en:united-kingdom"]}
+    ]}))).mount(&s).await;
+    let hits = client(&s).search("spread").await.unwrap();
+    assert_eq!(hits.len(), 2);
+    assert_eq!(hits[0].0.name, "Local spread");
+}
+
+#[tokio::test]
+#[ignore = "public Open Food Facts UK product lookups"]
+async fn live_uk_supermarket_products() {
+    let client = OffClient::new(None).unwrap();
+    for (shop, code, name) in [
+        ("Tesco", "5000119115881", "milk"),
+        ("Morrisons", "5010251268147", "milk"),
+        ("Lidl", "4056489148722", "greek"),
+        ("Aldi", "4088600266008", "yoghurt"),
+    ] {
+        let (data, _) = client.product(code).await.unwrap().expect(shop);
+        assert!(data.name.to_lowercase().contains(name), "{shop}");
+        assert_eq!(data.barcode.as_deref(), Some(code));
+        assert!(pulse_core::validate_food(&data).is_ok(), "{shop}");
+        assert!(data.per_100g.kcal.is_some(), "{shop}");
+        println!("{shop} {code}: {} with label energy", data.name);
+    }
+}
+
+#[tokio::test]
+async fn fallback_index_requires_an_exact_pack_and_supports_array_brands() {
+    let s = MockServer::start().await;
+    Mock::given(method("GET")).and(path("/search"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"hits":[
+            {"code":"96385074","product_name":"A similar pack","countries":["en:united-kingdom"]},
+            {"code":"05000119115881","brands":["xx:Tesco"],"product_name_en":"Milk","nutriments":{"energy-kcal_100g":60}}
+        ]}))).mount(&s).await;
+    let (f, _) = client(&s)
+        .search_barcode("5000119115881")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(f.name, "Milk");
+    assert_eq!(f.brand.as_deref(), Some("Tesco"));
+    assert_eq!(f.per_100g.kcal, Some(60.0));
+    assert!(client(&s).search_barcode(NUTELLA).await.unwrap().is_none());
+    assert_eq!(s.received_requests().await.unwrap().len(), 2);
+}
+
+#[tokio::test]
+#[ignore = "public Open Food Facts index queries"]
+async fn live_uk_search_index() {
+    let c = OffClient::new(None).unwrap();
+    let hits = c.search("Tesco milk").await.unwrap();
+    assert!(
+        hits.iter()
+            .any(|(f, _)| f.name.to_lowercase().contains("milk") && f.per_100g.kcal.is_some())
+    );
+    let (f, _) = c.search_barcode("5000119115881").await.unwrap().unwrap();
+    assert_eq!(f.barcode.as_deref(), Some("5000119115881"));
+    println!("{} name matches, exact barcode found", hits.len());
 }

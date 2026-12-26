@@ -250,3 +250,57 @@ fn local_search_recent_and_frequent() {
         .collect();
     assert_eq!(frequent, vec!["Banana"], "needs at least 2 entries");
 }
+
+#[test]
+fn retail_codes_match_zero_padded_gtins_without_overwriting_custom_labels() {
+    let mut db = Db::open_in_memory().unwrap();
+    let user = db
+        .create_custom_food(
+            &data("Label", Some("05000119115881"), Some(63.0)),
+            Source::Ui,
+        )
+        .unwrap();
+    assert_eq!(
+        db.food_by_barcode("5000119115881").unwrap().unwrap().id,
+        user.id
+    );
+    let fetched = db
+        .cache_off_food(
+            &data("Online", Some("5000119115881"), Some(54.0)),
+            "{}",
+            Source::Ui,
+        )
+        .unwrap();
+    assert_eq!(fetched, user);
+    let short = db
+        .create_custom_food(&data("Shop bread", Some("0241"), None), Source::Ui)
+        .unwrap();
+    assert_eq!(db.food_by_barcode("02-41").unwrap().unwrap(), short);
+    assert!(db.food_by_barcode("241").unwrap().is_none());
+    assert!(db.food_by_barcode("5000119115882").unwrap().is_none());
+}
+
+#[test]
+fn gtin_aliases_refresh_the_same_cache_entry() {
+    let mut db = Db::open_in_memory().unwrap();
+    let first = db
+        .cache_off_food(
+            &data("Coffee", Some("036000291452"), Some(50.0)),
+            "{}",
+            Source::Ui,
+        )
+        .unwrap();
+    let other = db
+        .cache_off_food(
+            &data("Coffee", Some("0036000291452"), Some(60.0)),
+            "{}",
+            Source::Ui,
+        )
+        .unwrap();
+    assert_eq!(other.id, first.id);
+    assert_eq!(other.data.per_100g.kcal, Some(60.0));
+    assert_eq!(
+        db.food_by_barcode("00036000291452").unwrap().unwrap(),
+        other
+    );
+}

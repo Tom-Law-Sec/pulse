@@ -134,6 +134,12 @@ fn tools() -> Vec<Tool> {
             required: &[],
         },
         Tool {
+            name: "nutrition.uk_foods",
+            description: "Search the UK CoFID reference offline. Typical nutrients per 100 g only. Verify against the packet before using as a custom food. No barcode match or meal entry.",
+            props: props!("query": {"type": "string", "description": "Food name, for example porridge oats."}),
+            required: &["query"],
+        },
+        Tool {
             name: "nutrition.day",
             description: "A day's meals, totals and targets.",
             props: props!("date": {"type": "string", "description": DATE}),
@@ -1035,6 +1041,7 @@ pub fn call(hub: &Hub, name: &str, args: &Value) -> Result<Value, String> {
             | "workouts.sessions"
             | "health.day"
             | "nutrition.day"
+            | "nutrition.uk_foods"
             | "finance.month"
             | "finance.categories"
             | "finance.dashboard"
@@ -1228,6 +1235,10 @@ fn dispatch(hub: &Hub, name: &str, args: &Value) -> Result<Value, String> {
             // Locks are released before wrap() takes the store lock.
             let v = ser(db(hub)?.health_day(date(a, "date")?).map_err(e)?)?;
             Ok(wrap(hub, v))
+        }
+        "nutrition.uk_foods" => {
+            let query: String = get(a, "query")?;
+            Ok(wrap(hub, ser(pulse_core::uk_foods::search(&query, 6))?))
         }
         "nutrition.day" => {
             // Locks are released before wrap() takes the store lock.

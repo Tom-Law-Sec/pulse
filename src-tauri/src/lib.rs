@@ -373,6 +373,7 @@ pub fn run() {
             nutrition_cmd::nutrition_day,
             nutrition_cmd::food_lookup,
             nutrition_cmd::food_search_local,
+            nutrition_cmd::food_search_uk,
             nutrition_cmd::food_search_online,
             nutrition_cmd::foods_quick,
             nutrition_cmd::food_get,

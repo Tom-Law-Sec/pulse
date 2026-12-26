@@ -5,7 +5,7 @@ use crate::DbState;
 use crate::habits_cmd::with;
 use chrono::NaiveDate;
 use pulse_core::Source;
-use pulse_core::off::{OffClient, RateLimiter, normalise_barcode};
+use pulse_core::off::{OffClient, RateLimiter, barcode_variants, lookup_codes};
 use pulse_types::{
     BarcodeResult, Food, FoodData, MealInput, MealSlot, NutritionDay, NutritionTargets,
 };
@@ -17,6 +17,9 @@ use tauri::{AppHandle, Manager, State};
 pub struct OffState {
     products: Mutex<RateLimiter>,
     searches: Mutex<RateLimiter>,
+    // Only the most recent page. Selecting a search result shouldn't require
+    // a second lookup, and unselected results never go into the database.
+    hits: Mutex<Vec<(FoodData, String)>>,
 }
 
 impl Default for OffState {
@@ -24,6 +27,7 @@ impl Default for OffState {
         Self {
             products: Mutex::new(RateLimiter::products()),
             searches: Mutex::new(RateLimiter::searches()),
+            hits: Mutex::default(),
         }
     }
 }
@@ -55,22 +59,46 @@ pub async fn food_lookup(
     barcode: String,
     refresh: bool,
 ) -> Result<BarcodeResult, String> {
-    let code = normalise_barcode(&barcode).map_err(|e| e.to_string())?;
     let cached = {
         let db = app.state::<DbState>();
-        with(&db, |d| d.food_by_barcode(&code))?
+        with(&db, |d| d.food_by_barcode(&barcode))?
     };
     if let Some(f) = &cached
-        && !refresh
+        && (!refresh || f.source == "custom")
     {
         return Ok(BarcodeResult {
             food: Some(f.clone()),
             from_cache: true,
-            barcode: code,
+            barcode: f.data.barcode.clone().unwrap_or(barcode),
         });
     }
-    acquire(&app.state::<OffState>().products)?;
-    let fetched = client(&app)?.product(&code).await;
+    let codes = lookup_codes(&barcode).map_err(|e| e.to_string())?;
+    let code = codes[0].clone();
+    let state = app.state::<OffState>();
+    let hit = (!refresh).then(|| state.hit(&barcode)).flatten();
+    let fetched = if let Some(hit) = hit {
+        Ok(Some(hit))
+    } else {
+        let service = client(&app)?;
+        let mut result = Ok(None);
+        for candidate in codes {
+            if let Err(e) = acquire(&state.products) {
+                if cached.is_none() && candidate == code {
+                    return Err(e);
+                }
+                break;
+            }
+            result = service.product(&candidate).await;
+            if !matches!(result, Ok(None)) {
+                break;
+            }
+        }
+        if matches!(result, Ok(None)) && acquire(&state.searches).is_ok() {
+            service.search_barcode(&code).await
+        } else {
+            result
+        }
+    };
     log::info!(
         "off lookup: {}",
         match &fetched {
@@ -109,8 +137,24 @@ pub fn food_search_local(db: State<'_, DbState>, q: String) -> Result<Vec<Food>,
     with(&db, |d| d.search_foods(&q, 30))
 }
 
-/// Online search, explicit submit only. Results aren't stored; picking one does a product
-/// lookup, which caches it.
+impl OffState {
+    fn hit(&self, barcode: &str) -> Option<(FoodData, String)> {
+        let hits = self.hits.lock().ok()?;
+        barcode_variants(barcode).iter().find_map(|code| {
+            hits.iter()
+                .find(|(f, _)| f.barcode.as_ref() == Some(code))
+                .cloned()
+        })
+    }
+}
+
+/// UK reference values are suggestions only. A scan is never matched by name alone.
+#[tauri::command(rename_all = "snake_case")]
+pub fn food_search_uk(q: String) -> Vec<FoodData> {
+    pulse_core::uk_foods::search(&q, 6)
+}
+
+/// Explicit search only. Only a selected result is persisted.
 #[tauri::command(rename_all = "snake_case")]
 pub async fn food_search_online(app: AppHandle, q: String) -> Result<Vec<FoodData>, String> {
     if q.trim().chars().count() < 2 {
@@ -119,7 +163,11 @@ pub async fn food_search_online(app: AppHandle, q: String) -> Result<Vec<FoodDat
     acquire(&app.state::<OffState>().searches)?;
     let r = client(&app)?.search(&q).await.map_err(|e| e.to_string())?;
     log::info!("off search: {} results", r.len());
-    Ok(r.into_iter().map(|(f, _)| f).collect())
+    let foods = r.iter().map(|(f, _)| f.clone()).collect();
+    if let Ok(mut hits) = app.state::<OffState>().hits.lock() {
+        *hits = r;
+    }
+    Ok(foods)
 }
 
 #[derive(serde::Serialize)]
@@ -218,4 +266,19 @@ pub async fn barcode_scan(app: tauri::AppHandle) -> Result<Option<String>, Strin
     })
     .await
     .map_err(|e| e.to_string())?
+}
+
+#[test]
+fn selecting_a_result_can_use_the_search_page_offline() {
+    let state = OffState::default();
+    let food = FoodData {
+        barcode: Some("5000119115881".into()),
+        name: "Milk".into(),
+        brand: None,
+        serving_g: None,
+        per_100g: Default::default(),
+    };
+    state.hits.lock().unwrap().push((food.clone(), "{}".into()));
+    assert_eq!(state.hit("05000119115881").unwrap().0, food);
+    assert!(state.hit("5010251268147").is_none());
 }

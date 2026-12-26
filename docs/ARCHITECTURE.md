@@ -19,7 +19,7 @@
 │ Kotlin glue: tauri-plugin-secrets (Android Keystore)          │
 └───────────────────────────────────────────────────────────────┘
  Outbound HTTP (Rust only, allowlisted): the user's Nextcloud host ·
- world.openfoodfacts.org · free-exercise-db media (explicit download) ·
+ world.openfoodfacts.org + search.openfoodfacts.org · free-exercise-db media (explicit download) ·
  news feeds in news.rs (only once topics are picked)
 ```
 
