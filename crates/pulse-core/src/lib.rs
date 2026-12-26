@@ -29,6 +29,7 @@ mod nutrition;
 pub mod off;
 pub use finance::{ImportMeta, valid_currency, validate_tx};
 pub use nutrition::{portion, validate_food};
+pub mod http_body;
 pub mod hub_client;
 pub mod sync;
 mod todos;

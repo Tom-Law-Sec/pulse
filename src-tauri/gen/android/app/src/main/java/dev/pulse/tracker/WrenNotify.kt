@@ -104,14 +104,28 @@ object WrenNotify {
 
   private fun prefs(ctx: Context) = ctx.applicationContext.getSharedPreferences("wren", Context.MODE_PRIVATE)
   fun lastId(ctx: Context): Long = prefs(ctx).getLong("last_id", 0)
+  fun generation(ctx: Context): Long = prefs(ctx).getLong(NotificationPolicy.GENERATION, 0)
+  fun current(ctx: Context, created: Long) = NotificationPolicy.accepts(created, generation(ctx))
+
+  /** Unpair, restore to a different hub, or wipe. Old work must never post to a new pairing. */
+  @Synchronized
+  fun reset(ctx: Context) {
+    prefs(ctx).edit().remove("last_id").putLong(NotificationPolicy.GENERATION, generation(ctx) + 1).apply()
+    if (pendingOpen?.startsWith("chat") == true) pendingOpen = null
+    val nm = ctx.getSystemService(NotificationManager::class.java)
+    for (n in nm.activeNotifications) {
+      if (n.notification.group == GROUP) nm.cancel(n.tag, n.id)
+    }
+  }
 
   /** Posts messages not shown before. Service and WorkManager both call this; ids never repeat. */
   @Synchronized
-  fun deliver(ctx: Context, msgs: List<WrenMsg>) {
+  fun deliver(ctx: Context, msgs: List<WrenMsg>, generation: Long) {
+    if (!current(ctx, generation)) return
     var last = lastId(ctx)
     for (m in msgs.sortedBy { it.id }) {
       if (m.id <= last) continue
-      post(ctx, m, null)
+      post(ctx, m, null, generation)
       last = m.id
     }
     prefs(ctx).edit().putLong("last_id", last).apply()
@@ -139,13 +153,17 @@ object WrenNotify {
     val i = Intent(ctx, WrenReceiver::class.java).setAction("dev.pulse.tracker.WREN_$what")
       .putExtra("id", m.id).putExtra("kind", m.kind).putExtra("title", m.title).putExtra("body", m.body)
       .putExtra("conversation", m.conversationId)
-    val flags = PendingIntent.FLAG_UPDATE_CURRENT or
-      if (mutable && Build.VERSION.SDK_INT >= 31) PendingIntent.FLAG_MUTABLE else PendingIntent.FLAG_IMMUTABLE
+      .putExtra(NotificationPolicy.GENERATION, generation(ctx))
+      .setData(android.net.Uri.Builder().scheme("pulse-wren").authority("action")
+        .appendPath(generation(ctx).toString()).appendPath(m.id.toString()).build())
+    val flags = NotificationPolicy.actionFlags(Build.VERSION.SDK_INT, mutable)
     return PendingIntent.getBroadcast(ctx, (m.id * 10 + n).toInt(), i, flags)
   }
 
   /** Shows [m] as a message from Wren; [reply] adds your answer below it, [retry] keeps the buttons. */
-  fun post(ctx: Context, m: WrenMsg, reply: String?, retry: Boolean = false) {
+  @Synchronized
+  fun post(ctx: Context, m: WrenMsg, reply: String?, generation: Long, retry: Boolean = false) {
+    if (!current(ctx, generation)) return
     if (Build.VERSION.SDK_INT >= 33 &&
       ContextCompat.checkSelfPermission(ctx, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
     ) return
@@ -179,11 +197,14 @@ object WrenNotify {
     // An approval is answered only on its card in the chat: no buttons here, Reply included.
     if ((reply == null || retry) && !approval) {
       // Android shows at most three buttons: a check-in asks "did you?", a reminder can wait.
-      b.addAction(0, "Done", action(ctx, m, "done", 1))
-      if (m.kind == "reminder") b.addAction(0, "Snooze 1h", action(ctx, m, "snooze", 3))
-      else b.addAction(0, "Not yet", action(ctx, m, "not_yet", 2))
+      fun button(label: String, what: String, number: Int) =
+        NotificationCompat.Action.Builder(0, label, action(ctx, m, what, number))
+          .setAuthenticationRequired(true).build()
+      b.addAction(button("Done", "done", 1))
+      if (m.kind == "reminder") b.addAction(button("Snooze 1h", "snooze", 3))
+      else b.addAction(button("Not yet", "not_yet", 2))
       b.addAction(NotificationCompat.Action.Builder(0, "Reply", action(ctx, m, "reply", 4, mutable = true))
-          .addRemoteInput(input).setAllowGeneratedReplies(false).build())
+          .addRemoteInput(input).setAllowGeneratedReplies(false).setAuthenticationRequired(true).build())
     }
     NotificationManagerCompat.from(ctx).notify(m.id.toInt(), b.build())
     refreshGroup(ctx, latest = open)
@@ -223,7 +244,9 @@ object WrenNotify {
       .setContentIntent(tap).setAutoCancel(true).setOnlyAlertOnce(true).build())
   }
 
-  fun cancel(ctx: Context, id: Long) {
+  @Synchronized
+  fun cancel(ctx: Context, id: Long, generation: Long) {
+    if (!current(ctx, generation)) return
     NotificationManagerCompat.from(ctx).cancel(id.toInt())
     refreshGroup(ctx) { it.tag == null && it.id == id.toInt() }
   }

@@ -58,15 +58,12 @@ object WrenCard {
     }
   }
 
-  private fun act(ctx: Context, id: String, what: String, digest: String, mutable: Boolean = false): PendingIntent {
-    val u = uri(id, what, digest)
-    val i = Intent(ctx, WrenReceiver::class.java).setAction(ACT + what).setData(u) // explicit
-    // Only RemoteInput needs a mutable one (before Android 12 every one is mutable).
-    val flags = PendingIntent.FLAG_UPDATE_CURRENT or when {
-      !mutable -> PendingIntent.FLAG_IMMUTABLE
-      Build.VERSION.SDK_INT >= 31 -> PendingIntent.FLAG_MUTABLE
-      else -> 0
-    }
+  private fun act(ctx: Context, id: String, what: String, digest: String, conversation: String): PendingIntent {
+    val generation = WrenNotify.generation(ctx)
+    val u = uri(id, what, digest).buildUpon().appendPath(generation.toString()).build()
+    val i = Intent(ctx, WrenReceiver::class.java).setAction(ACT + what).setData(u)
+      .putExtra(NotificationPolicy.GENERATION, generation).putExtra("conversation", conversation)
+    val flags = NotificationPolicy.actionFlags(Build.VERSION.SDK_INT, what == "reply")
     return PendingIntent.getBroadcast(ctx, u.hashCode(), i, flags)
   }
 
@@ -87,7 +84,8 @@ object WrenCard {
     val text = m.cardText ?: m.body.ifBlank { m.title }
     val matches = ApprovePolicy.textMatches(m.cardText, m.digest)
     val digest = m.digest.orEmpty()
-    val tap = open(ctx, id, m.conversationId ?: "main")
+    val conversation = m.conversationId ?: "main"
+    val tap = open(ctx, id, conversation)
     val channel = WrenNotify.channelFor(m, WrenNotify.CH_REMINDERS)
     val neutral = NotificationCompat.Builder(ctx, channel)
       .setGroup(WrenNotify.GROUP)
@@ -110,19 +108,20 @@ object WrenCard {
       .setOnlyAlertOnce(true)
     if (matches) {
       if (ApprovePolicy.mayApprove(Build.VERSION.SDK_INT, m.approvalKind, m.approvable, lockSet(ctx), true)) {
-        b.addAction(NotificationCompat.Action.Builder(0, "Approve", act(ctx, id, "approve", digest))
+        b.addAction(NotificationCompat.Action.Builder(0, "Approve", act(ctx, id, "approve", digest, conversation))
           .setAuthenticationRequired(true).build())
       }
-      if (ApprovePolicy.asks(m.approvalKind)) b.addAction(0, "Deny", act(ctx, id, "deny", digest))
-      b.addAction(NotificationCompat.Action.Builder(0, "Reply", act(ctx, id, "reply", digest, mutable = true))
+      if (ApprovePolicy.asks(m.approvalKind)) b.addAction(NotificationCompat.Action.Builder(0, "Deny", act(ctx, id, "deny", digest, conversation))
+        .setAuthenticationRequired(true).build())
+      b.addAction(NotificationCompat.Action.Builder(0, "Reply", act(ctx, id, "reply", digest, conversation))
         .addRemoteInput(RemoteInput.Builder(WrenNotify.KEY_REPLY).setLabel("Reply to Wren").build())
-        .setAllowGeneratedReplies(false).build())
+        .setAuthenticationRequired(true).setAllowGeneratedReplies(false).build())
     }
     notify(ctx, id, b.build())
   }
 
   /** What the card's notification becomes after a tap. No buttons, so no second tap; it times out. */
-  private fun status(ctx: Context, id: String, text: String) {
+  private fun status(ctx: Context, id: String, conversation: String, text: String) {
     notify(ctx, id, NotificationCompat.Builder(ctx, WrenNotify.CH_REMINDERS)
       .setGroup(WrenNotify.GROUP)
       .setSmallIcon(R.drawable.ic_wren)
@@ -131,7 +130,7 @@ object WrenCard {
       .setContentText(text)
       .setStyle(NotificationCompat.BigTextStyle().bigText(text))
       .setCategory(NotificationCompat.CATEGORY_STATUS)
-      .setContentIntent(open(ctx, id, "main"))
+      .setContentIntent(open(ctx, id, conversation))
       .setAutoCancel(true)
       .setOnlyAlertOnce(true)
       .setTimeoutAfter(5 * 60_000L)
@@ -164,15 +163,6 @@ object WrenCard {
     }
   }
 
-  private fun unlocked(km: KeyguardManager): Boolean {
-    // The keyguard state can lag the unlock that fired the intent by a moment; fail closed after 1 s.
-    repeat(10) {
-      if (!km.isDeviceLocked) return true
-      Thread.sleep(100)
-    }
-    return !km.isDeviceLocked
-  }
-
   /** Approve, Deny or Reply was tapped. */
   fun onAction(ctx: Context, intent: Intent, pending: BroadcastReceiver.PendingResult) {
     val seg = intent.data?.takeIf { it.scheme == SCHEME }?.pathSegments.orEmpty()
@@ -183,26 +173,32 @@ object WrenCard {
       pending.finish()
       return
     }
+    val generation = intent.getLongExtra(NotificationPolicy.GENERATION, 0)
+    val conversation = intent.getStringExtra("conversation") ?: "main"
+    fun report(message: String) = synchronized(WrenNotify) {
+      if (WrenNotify.current(ctx, generation)) status(ctx, id, conversation, message)
+    }
     val km = ctx.getSystemService(KeyguardManager::class.java)
     if (what == "approve" && (Build.VERSION.SDK_INT < 31 || !km.isDeviceSecure)) {
-      status(ctx, id, "Set a screen lock to approve here. Nothing was sent.")
+      report("Set a screen lock to approve here. Nothing was sent.")
       pending.finish()
       return
     }
-    status(ctx, id, "Sending…") // no buttons from here on, so it can't be tapped twice
+    report("Sending…") // no buttons from here on, so it can't be tapped twice
     Thread {
       try {
         // SystemUI enforces the unlock on a tap, but a notification listener can fire the intent
         // itself: check here too. The intent can arrive a moment before the lock state shows
-        // the unlock, so give it a few seconds.
-        if (what == "approve" && !unlocked(km)) {
-          status(ctx, id, "The phone was still locked, so nothing was sent. Open Pulse to approve.")
+        // the unlock, so wait up to one second.
+        if (!NotificationPolicy.awaitUnlock({ km.isDeviceLocked })) {
+          report("The phone was still locked, so nothing was sent. Open Pulse to answer.")
           return@Thread
         }
         val token = WrenNotify.token(ctx)
+        if (!WrenNotify.current(ctx, generation)) return@Thread
         val r = if (token == null) JSONObject().put("err", "auth")
         else JSONObject(WrenBridge.answerCard(WrenNotify.dataDir(ctx), token, id, choice, text, digest))
-        status(ctx, id, outcome(what, r))
+        report(outcome(what, r))
       } finally {
         pending.finish()
       }
@@ -210,7 +206,7 @@ object WrenCard {
   }
 
   /** On contact with the hub: close the notification of a card that was answered, expired or removed. */
-  fun refresh(ctx: Context) {
+  fun refresh(ctx: Context, generation: Long = WrenNotify.generation(ctx)) {
     val token = WrenNotify.token(ctx) ?: return
     val nm = ctx.getSystemService(NotificationManager::class.java)
     val gone = mutableSetOf<String>()
@@ -220,10 +216,17 @@ object WrenCard {
       val r = JSONObject(WrenBridge.cardState(WrenNotify.dataDir(ctx), token, t.removePrefix("card:")))
       if (!r.optBoolean("ok")) break // offline or unpaired: try at the next contact
       if (r.optString("state") != "pending") {
-        nm.cancel(t, NID)
-        gone += t
+        synchronized(WrenNotify) {
+          if (!WrenNotify.current(ctx, generation)) return
+          nm.cancel(t, NID)
+          gone += t
+        }
       }
     }
-    if (gone.isNotEmpty()) WrenNotify.refreshGroup(ctx) { it.id == NID && it.tag in gone }
+    synchronized(WrenNotify) {
+      if (gone.isNotEmpty() && WrenNotify.current(ctx, generation)) {
+        WrenNotify.refreshGroup(ctx) { it.id == NID && it.tag in gone }
+      }
+    }
   }
 }

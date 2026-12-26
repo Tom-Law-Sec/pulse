@@ -217,3 +217,16 @@ async fn a_broken_service_says_so_without_repeating_the_words() {
     assert_eq!(st, 503);
     assert!(said.contains("isn't answering"), "{said}");
 }
+
+#[tokio::test]
+async fn oversized_transcription_is_rejected_without_echoing_content() {
+    let service = serve(Router::new().route(
+        "/v1/audio/transcriptions",
+        post(|| async { Json(json!({"text":"test-fragment".repeat(22000)})) }),
+    ))
+    .await;
+    let e = env(Some(service)).await;
+    let (status, msg) = e.post(0, "/v1/voice/stt", "audio/wav", vec![1; 100]).await;
+    assert_eq!(status, 503);
+    assert!(!msg.contains("test-fragment"));
+}

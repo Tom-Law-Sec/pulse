@@ -129,6 +129,7 @@ class WrenPlugin(private val activity: Activity) : Plugin(activity) {
   fun stop(invoke: Invoke) {
     WrenWork.cancel(activity)
     WrenService.stop(activity)
+    WrenNotify.reset(activity)
     invoke.resolve()
   }
 

@@ -91,6 +91,16 @@ pub enum RunEvent {
     Other,
 }
 
+const GATEWAY_LIMIT: usize = 8 << 20;
+
+async fn gateway_json(response: reqwest::Response) -> Result<Value, String> {
+    let body = pulse_core::http_body::read(response, GATEWAY_LIMIT)
+        .await
+        .map_err(|_| "Wren's reply was incomplete or too large".to_owned())?;
+    // A successful stop can have an empty body.
+    Ok(serde_json::from_slice(&body).unwrap_or(Value::Null))
+}
+
 impl Hermes {
     pub fn cloud_only(dir: &Path) -> Result<Self, String> {
         let cloud = crate::cloud::Cloud::read(dir)?;
@@ -156,7 +166,7 @@ impl Hermes {
         if !r.status().is_success() {
             return Err(format!("Wren answered HTTP {}", r.status().as_u16()));
         }
-        Ok(r.json().await.unwrap_or(Value::Null))
+        gateway_json(r).await
     }
 
     /// Idle limit between chunks of the events stream (Hermes keeps alive every 10 s).
@@ -175,7 +185,7 @@ impl Hermes {
             .await
             .map_err(|_| "cannot reach Wren".to_string())?;
         let code = r.status().as_u16();
-        Ok((code, r.json().await.unwrap_or(Value::Null)))
+        Ok((code, gateway_json(r).await?))
     }
 
     /// Starts a run and returns its id. `key` is the turn's: asking again with it, after a reply
@@ -197,7 +207,7 @@ impl Hermes {
         if !r.status().is_success() {
             return Err(format!("Wren answered HTTP {}", r.status().as_u16()));
         }
-        let v: Value = r.json().await.unwrap_or(Value::Null);
+        let v = gateway_json(r).await?;
         match v["run_id"].as_str() {
             // It goes into paths.
             Some(id)
@@ -614,9 +624,30 @@ pub struct SseParser {
 
 impl SseParser {
     pub fn push(&mut self, bytes: &[u8]) -> Vec<(Option<u64>, RunEvent)> {
+        // Only the last three bytes can start a delimiter split across reads.
+        let mut start = self.buf.len().saturating_sub(3);
         self.buf.extend_from_slice(bytes);
         let mut out = Vec::new();
-        while let Some(i) = find_blank_line(&self.buf) {
+        loop {
+            let frame = find_blank_line(&self.buf[start..]).map(|(a, b)| (a + start, b + start));
+            if frame.map_or(self.buf.len() > GATEWAY_LIMIT + 3, |(size, _)| {
+                size > GATEWAY_LIMIT
+            }) {
+                self.buf = Vec::new();
+                out.push((
+                    None,
+                    RunEvent::Finished {
+                        ok: false,
+                        error: Some(
+                            "Wren's event was too large. Check the task before retrying.".into(),
+                        ),
+                        output: None,
+                    },
+                ));
+                break;
+            }
+            let Some(i) = frame else { break };
+            start = 0;
             let frame: Vec<u8> = self.buf.drain(..i.1).collect();
             let frame = String::from_utf8_lossy(&frame[..i.0]).replace('\r', "");
             let field = |k: &'static str| {
@@ -766,5 +797,25 @@ fn map_event(v: &Value) -> RunEvent {
             output: None,
         },
         _ => RunEvent::Other,
+    }
+}
+
+#[test]
+fn gateway_event_limit_covers_incomplete_and_complete_frames() {
+    for terminated in [false, true] {
+        let mut parser = SseParser::default();
+        let data = vec![b'a'; GATEWAY_LIMIT];
+        assert!(parser.push(&data).is_empty());
+        let next = if terminated {
+            &b"x\n\n"[..]
+        } else {
+            &b"xxxx"[..]
+        };
+        let events = parser.push(next);
+        assert!(matches!(
+            events.as_slice(),
+            [(None, RunEvent::Finished { ok: false, .. })]
+        ));
+        assert!(parser.buf.is_empty());
     }
 }

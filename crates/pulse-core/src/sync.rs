@@ -311,13 +311,24 @@ pub(crate) fn refresh_fts(tx: &Transaction, entity: &str, id: &str) -> Result<()
 }
 
 fn alias(tx: &Transaction, id: &str) -> Result<Option<String>, Error> {
-    Ok(tx
-        .query_row(
-            "SELECT winner FROM sync_aliases WHERE loser = ?1",
-            [id],
-            |r| r.get(0),
-        )
-        .optional()?)
+    // A third peer may introduce an older copy of a row that already won a
+    // merge. Follow every hop, including chains left by previous versions.
+    let mut lookup = tx.prepare_cached("SELECT winner FROM sync_aliases WHERE loser = ?1")?;
+    let mut winner: Option<String> = None;
+    loop {
+        let current = winner.as_deref().unwrap_or(id);
+        let Some(next) = lookup
+            .query_row([current], |r| r.get::<_, String>(0))
+            .optional()?
+        else {
+            return Ok(winner);
+        };
+        // merge() always keeps the smaller id. Reject corrupt cycles.
+        if next.as_str() >= current {
+            return Err(Error::Corrupt("invalid sync alias".into()));
+        }
+        winner = Some(next);
+    }
 }
 
 fn conflict(
@@ -655,8 +666,21 @@ impl Db {
         peer: &str,
         since: i64,
     ) -> Result<ApplyReport, Error> {
+        self.sync_apply_with_checkpoint(rows, peer, since, |_| Ok(()))
+    }
+
+    /// The phone advances the cursor and applies a page in the same transaction.
+    /// A rejected page or a failed checkpoint leaves both unchanged.
+    pub(crate) fn sync_apply_with_checkpoint(
+        &mut self,
+        rows: &[SyncRow],
+        peer: &str,
+        since: i64,
+        checkpoint: impl FnOnce(&Transaction<'_>) -> Result<(), Error>,
+    ) -> Result<ApplyReport, Error> {
         let mut rep = ApplyReport::default();
         let tx = self.conn.transaction()?;
+        checkpoint(&tx)?;
         tx.execute_batch("PRAGMA defer_foreign_keys = ON")?;
         let schema = Schema::load(&tx)?;
         for r in rows {

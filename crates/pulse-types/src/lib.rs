@@ -1141,7 +1141,7 @@ pub struct CaldavSettings {
 }
 
 /// What the settings form sends. `password: None` keeps the stored one.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct CaldavInput {
     pub url: String,
     pub username: String,
@@ -1424,13 +1424,13 @@ pub struct SyncConflictEntry {
 }
 
 /// Phone → hub: exchange a one-time pairing code for a device token.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 pub struct PairRequest {
     pub code: String,
     pub device_name: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 pub struct PairReply {
     pub device_id: String,
     pub token: String,
@@ -1821,7 +1821,7 @@ pub struct NewsItem {
 }
 
 /// The finance server the hub imports from. The token only ever travels to the hub.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FinanceServer {
     /// Empty: the hub's own default.
     #[serde(default)]
@@ -1831,4 +1831,42 @@ pub struct FinanceServer {
     /// The last import's one-line result (counts only).
     #[serde(default)]
     pub status: String,
+}
+
+// These types cross IPC and HTTP boundaries. Retain Debug for callers and
+// assertions without accidentally logging credentials or private endpoints.
+macro_rules! private_debug {
+    ($($name:ident),+ $(,)?) => {$(
+        impl std::fmt::Debug for $name {
+            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.debug_struct(stringify!($name)).finish_non_exhaustive()
+            }
+        }
+    )+};
+}
+private_debug!(CaldavInput, FinanceServer, PairRequest, PairReply);
+
+#[test]
+fn credential_debug_output_is_redacted() {
+    let secret = "test-only-private-value";
+    let cal = CaldavInput {
+        password: Some(secret.into()),
+        ..Default::default()
+    };
+    let server = FinanceServer {
+        token: secret.into(),
+        ..Default::default()
+    };
+    let request = PairRequest {
+        code: secret.into(),
+        device_name: secret.into(),
+    };
+    let reply = PairReply {
+        token: secret.into(),
+        device_id: secret.into(),
+        hub_db_id: secret.into(),
+    };
+    let printed = format!("{cal:?}{server:#?}{request:?}{reply:#?}");
+    assert!(!printed.contains(secret));
+    assert_eq!(serde_json::to_value(&reply).unwrap()["token"], secret);
 }

@@ -257,3 +257,19 @@ async fn bodies_are_not_read_before_the_session() {
         assert_eq!(r.status(), 401, "{path}");
     }
 }
+
+#[test]
+fn reject_sensitive_local_urls_without_echoing_them() {
+    for raw in [
+        "http://user:private-marker@localhost:3000/api",
+        "http://localhost/api?key=private-marker",
+        "https://[::1]/#private-marker",
+        "http://localhost:0/private-marker",
+    ] {
+        let msg = check_auth_url(raw).unwrap_err();
+        assert!(!msg.contains("private-marker"));
+        assert!(!format!("{:?}", VelaAuth::new(raw, "owner")).contains("private-marker"));
+        let err = pulse_hub::voice::Voice::new(raw, None).err().unwrap();
+        assert!(!err.contains("private-marker"));
+    }
+}

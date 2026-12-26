@@ -42,7 +42,10 @@ pub fn check_bind(addr: &str) -> Result<SocketAddr, String> {
 
 /// Open WebUI's auth endpoint must be on this machine: the owner's token is replayed to it.
 pub fn check_auth_url(url: &str) -> Result<(), String> {
-    let bad = || format!("--vela-auth must be an http(s) URL on a loopback host, got {url}");
+    let bad = || {
+        "--vela-auth requires a loopback HTTP(S) URL without credentials, query or fragment"
+            .to_string()
+    };
     let u = reqwest::Url::parse(url).map_err(|_| bad())?;
     let h = u.host_str().unwrap_or("");
     let local = h.eq_ignore_ascii_case("localhost")
@@ -50,7 +53,15 @@ pub fn check_auth_url(url: &str) -> Result<(), String> {
             .trim_end_matches(']')
             .parse::<std::net::IpAddr>()
             .is_ok_and(|a| a.is_loopback());
-    match matches!(u.scheme(), "http" | "https") && local {
+    match matches!(u.scheme(), "http" | "https")
+        && local
+        && u.username().is_empty()
+        && u.password().is_none()
+        && u.query().is_none()
+        && u.fragment().is_none()
+        && u.port() != Some(0)
+        && !url.chars().any(|c| c.is_control() || c.is_whitespace())
+    {
         true => Ok(()),
         false => Err(bad()),
     }
@@ -66,9 +77,7 @@ pub struct VelaAuth {
 
 impl std::fmt::Debug for VelaAuth {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("VelaAuth")
-            .field("url", &self.url)
-            .finish_non_exhaustive()
+        f.debug_struct("VelaAuth").finish_non_exhaustive()
     }
 }
 
@@ -89,6 +98,9 @@ impl VelaAuth {
 
     /// True when Open WebUI says this token belongs to the owner. Any failure is false.
     pub async fn check(&self, token: &str) -> bool {
+        if token.is_empty() || self.owner.is_empty() || check_auth_url(&self.url).is_err() {
+            return false;
+        }
         let key: [u8; 32] = Sha256::digest(token.as_bytes()).into();
         {
             let mut c = self.ok.lock().unwrap_or_else(|e| e.into_inner());
@@ -104,7 +116,10 @@ impl VelaAuth {
         if r.status() != reqwest::StatusCode::OK {
             return false;
         }
-        let Ok(v) = r.json::<serde_json::Value>().await else {
+        let Ok(body) = pulse_core::http_body::read(r, 1 << 20).await else {
+            return false;
+        };
+        let Ok(v) = serde_json::from_slice::<serde_json::Value>(&body) else {
             return false;
         };
         let ok = v.get("id").and_then(|i| i.as_str()) == Some(self.owner.as_str());

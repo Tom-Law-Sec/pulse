@@ -47,8 +47,10 @@ pub struct Voice {
 impl Voice {
     /// `url` must be on this machine: it gets the owner's recordings.
     pub fn new(url: &str, key_file: Option<&Path>) -> Result<Self, String> {
-        crate::vela::check_auth_url(url)
-            .map_err(|_| format!("--voice must be an http(s) URL on a loopback host, got {url}"))?;
+        crate::vela::check_auth_url(url).map_err(|_| {
+            "--voice requires a loopback HTTP(S) URL without credentials, query or fragment"
+                .to_string()
+        })?;
         let key = key_file
             .map(|f| {
                 std::fs::read_to_string(f)
@@ -93,6 +95,7 @@ impl Voice {
         path: &str,
         mime: &str,
         body: Vec<u8>,
+        max_reply: usize,
     ) -> Result<(String, Bytes), ApiError> {
         let mut req = self.http.post(format!("{}{path}", self.url));
         if let Some(k) = &self.key {
@@ -112,7 +115,15 @@ impl Voice {
         let h = res.headers().get("content-type");
         let mime = h.and_then(|v| v.to_str().ok()).unwrap_or("audio/mpeg");
         let mime = mime.to_string();
-        Ok((mime, res.bytes().await.map_err(failed)?))
+        let data = pulse_core::http_body::read(res, max_reply)
+            .await
+            .map_err(|e| match e {
+                pulse_core::http_body::ReadError::Transport(e) => failed(e),
+                pulse_core::http_body::ReadError::TooLarge => {
+                    unavailable("Wren's voice service returned too much data")
+                }
+            })?;
+        Ok((mime, data.into()))
     }
 
     /// The words in a recording; empty if there are none.
@@ -127,7 +138,9 @@ impl Voice {
         form.extend_from_slice(audio);
         form.extend(format!("\r\n--{edge}--\r\n").bytes());
         let kind = format!("multipart/form-data; boundary={edge}");
-        let (_, reply) = self.ask("/v1/audio/transcriptions", &kind, form).await?;
+        let (_, reply) = self
+            .ask("/v1/audio/transcriptions", &kind, form, 256 << 10)
+            .await?;
         let reply: Value = serde_json::from_slice(&reply).unwrap_or_default();
         let text = reply["text"].as_str();
         text.map(|t| t.trim().to_string())
@@ -137,8 +150,13 @@ impl Voice {
     /// Wren's voice saying `text` (already speakable): mime type and audio.
     async fn tts(&self, text: &str) -> Result<(String, Bytes), ApiError> {
         let body = json!({ "input": text, "voice": "default" }).to_string();
-        self.ask("/v1/audio/speech", "application/json", body.into())
-            .await
+        self.ask(
+            "/v1/audio/speech",
+            "application/json",
+            body.into(),
+            MAX_AUDIO,
+        )
+        .await
     }
 }
 

@@ -247,6 +247,44 @@ fn same_tag_made_on_both_sides_is_merged() {
 }
 
 #[test]
+fn an_offline_note_follows_multiple_tag_merges() {
+    let (mut phone, mut hub) = (peer(), peer());
+    let since = phone.db.sync_head().unwrap();
+    phone
+        .db
+        .create_note(&note("Offline", &["gym"]), Source::Ui)
+        .unwrap();
+    let mut delayed = phone.db.sync_changes(since, &hub.id, 100).unwrap().rows;
+    let mut tag = delayed.iter().find(|r| r.entity == "tags").unwrap().clone();
+    delayed.retain(|r| r.entity != "tags");
+    // Two older copies arrive after the newest tag, while its note is still queued.
+    // The hub now has two successive aliases for the original id.
+    for id in ["tag-c", "tag-b", "tag-a"] {
+        tag.id = id.into();
+        tag.row.insert("id".into(), id.into());
+        hub.db
+            .sync_apply(std::slice::from_ref(&tag), "peer", 0)
+            .unwrap();
+    }
+    let link = delayed
+        .iter_mut()
+        .find(|r| r.entity == "note_tags")
+        .unwrap();
+    link.row.insert("tag_id".into(), "tag-c".into());
+    hub.db.sync_apply(&delayed, &phone.id, 0).unwrap();
+    let before = hub.db.sync_head().unwrap();
+    hub.db.sync_apply(&delayed, &phone.id, 0).unwrap();
+    assert_eq!(hub.db.sync_head().unwrap(), before);
+    let state = dump(&hub);
+    let link = state
+        .iter()
+        .find(|((table, _), _)| table == "note_tags")
+        .unwrap()
+        .1;
+    assert_eq!(link["tag_id"], "tag-a");
+}
+
+#[test]
 fn same_habit_day_logged_on_both_sides_is_merged() {
     let (mut phone, mut hub, mut c) = (peer(), peer(), Cursors::default());
     let h = phone

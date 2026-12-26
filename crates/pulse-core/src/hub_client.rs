@@ -18,6 +18,25 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 const PAGE: u32 = 500;
+// Allow large paged sync and chat replies. Short errors and individual files
+// have tighter limits; a 409 can carry an entire completed approval card.
+const PAGE_BYTES: usize = 64 << 20;
+const ERROR_BYTES: usize = 64 << 10;
+const FILE_BYTES: usize = 25 << 20;
+
+async fn limited(res: reqwest::Response, max: usize) -> Result<Vec<u8>, HubError> {
+    crate::http_body::read(res, max).await.map_err(|e| match e {
+        crate::http_body::ReadError::Transport(e) => classify(e),
+        crate::http_body::ReadError::TooLarge => HubError::Invalid(
+            "The hub's reply was too large. Check the result before retrying.".into(),
+        ),
+    })
+}
+
+async fn error_json(res: reqwest::Response, limit: usize) -> Option<serde_json::Value> {
+    serde_json::from_slice(&limited(res, limit).await.ok()?).ok()
+}
+
 const HUB_DB: &str = "sync.hub_db_id";
 const PUSHED: &str = "sync.pushed";
 const PULLED: &str = "sync.pulled";
@@ -68,11 +87,17 @@ impl From<Error> for HubError {
 }
 
 /// What the pairing QR holds: `pulse-hub:1?u=<https url>&f=<sha256 hex>&c=<code>`.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct Pairing {
     pub url: String,
     pub fingerprint: String,
     pub code: String,
+}
+
+impl std::fmt::Debug for Pairing {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Pairing").finish_non_exhaustive()
+    }
 }
 
 pub fn pairing_uri(url: &str, fingerprint: &str, code: &str) -> String {
@@ -256,6 +281,36 @@ struct EntryId {
     id: i64,
 }
 
+// Check the first frame, even when its terminator arrived in the same chunk.
+// A chunk can also contain several individually valid events.
+fn event_end(buf: &[u8], scanned: usize, cap: usize) -> Result<Option<usize>, HubError> {
+    let start = scanned.saturating_sub(3);
+    for (i, &byte) in buf[start..].iter().enumerate() {
+        let i = i + start;
+        if byte != b'\n' {
+            continue;
+        }
+        let rest = &buf[i + 1..];
+        let end = if rest.starts_with(b"\n") {
+            i + 2
+        } else if rest.starts_with(b"\r\n") {
+            i + 3
+        } else {
+            continue;
+        };
+        let size = i - usize::from(i > 0 && buf[i - 1] == b'\r');
+        if size <= cap {
+            return Ok(Some(end));
+        }
+        return Err(HubError::Invalid("Message from the hub too large.".into()));
+    }
+    // A CRLF delimiter can straddle two chunks.
+    if buf.len() > cap.saturating_add(3) {
+        return Err(HubError::Invalid("Message from the hub too large.".into()));
+    }
+    Ok(None)
+}
+
 impl MessageStream {
     /// The next message. An error means the stream is over: reconnect with backoff.
     pub async fn next(&mut self) -> Result<WrenMessage, HubError> {
@@ -266,9 +321,11 @@ impl MessageStream {
 
     /// The next event's name and data, skipping keep-alives.
     async fn event(&mut self) -> Result<(String, String), HubError> {
+        let mut scanned = 0;
         loop {
-            if let Some(end) = self.buf.windows(2).position(|w| w == b"\n\n") {
-                let ev: Vec<u8> = self.buf.drain(..end + 2).collect();
+            if let Some(end) = event_end(&self.buf, scanned, self.cap)? {
+                let ev: Vec<u8> = self.buf.drain(..end).collect();
+                scanned = 0;
                 let ev = String::from_utf8_lossy(&ev);
                 let data = sse_data(&ev);
                 if data.is_empty() {
@@ -281,9 +338,7 @@ impl MessageStream {
                     .unwrap_or_default();
                 return Ok((name, data));
             }
-            if self.buf.len() > self.cap {
-                return Err(HubError::Invalid("Message from the hub too large.".into()));
-            }
+            scanned = self.buf.len();
             match tokio::time::timeout(STREAM_IDLE, self.res.chunk()).await {
                 Ok(Ok(Some(c))) => self.buf.extend_from_slice(&c),
                 Ok(Ok(None)) | Err(_) => return Err(HubError::Offline),
@@ -352,12 +407,12 @@ async fn refused(status: u16, res: reqwest::Response) -> HubError {
     if matches!(status, 401 | 403) {
         return HubError::Auth;
     }
-    match res.json::<serde_json::Value>().await {
-        Ok(v) => match v["error"].as_str() {
+    match error_json(res, ERROR_BYTES).await {
+        Some(v) => match v["error"].as_str() {
             Some(m) => HubError::Said(status, m.chars().take(300).collect()),
             None => HubError::Http(status),
         },
-        Err(_) => HubError::Http(status),
+        None => HubError::Http(status),
     }
 }
 
@@ -432,7 +487,7 @@ impl HubClient {
         let res = req.send().await.map_err(classify)?;
         match res.status().as_u16() {
             200 => {
-                let body = res.bytes().await.map_err(classify)?;
+                let body = limited(res, PAGE_BYTES).await?;
                 serde_json::from_slice(&body).map_err(|_| {
                     HubError::Invalid(
                         "The hub's answer couldn't be read. Update Pulse or the hub.".into(),
@@ -519,10 +574,8 @@ impl HubClient {
         &self,
         req: reqwest::RequestBuilder,
     ) -> Result<T, HubError> {
-        self.answered(req)
-            .await?
-            .json()
-            .await
+        let body = limited(self.answered(req).await?, PAGE_BYTES).await?;
+        serde_json::from_slice(&body)
             .map_err(|_| HubError::Invalid("Bad reply from the hub.".into()))
     }
 
@@ -537,7 +590,7 @@ impl HubClient {
         match res.status().as_u16() {
             200..=299 => Ok(res),
             409 => {
-                let v: serde_json::Value = res.json().await.unwrap_or_default();
+                let v = error_json(res, CHAT_EVENT_CAP).await.unwrap_or_default();
                 Err(match (v["error"].as_str(), ApprovalCard::deserialize(&v)) {
                     (_, Ok(c)) => HubError::Conflict(Box::new(c)),
                     (Some(m), _) => HubError::Said(409, m.chars().take(300).collect()),
@@ -701,7 +754,8 @@ impl HubClient {
     /// A chat file's type and bytes.
     pub async fn file_get(&self, id: &str) -> Result<(String, Vec<u8>), HubError> {
         let u = self.url_id("/v1/chat/files", id)?;
-        self.bytes(self.http.get(u).timeout(TRANSFER)).await
+        self.bytes(self.http.get(u).timeout(TRANSFER), FILE_BYTES)
+            .await
     }
 
     /// The words in a recording (`audio/*`, 10 MB at most).
@@ -723,10 +777,14 @@ impl HubClient {
     pub async fn voice_tts(&self, text: &str) -> Result<(String, Vec<u8>), HubError> {
         let body = serde_json::json!({ "text": text });
         let req = self.http.post(self.url("/v1/voice/tts")).json(&body);
-        self.bytes(req.timeout(TRANSFER)).await
+        self.bytes(req.timeout(TRANSFER), PAGE_BYTES).await
     }
 
-    async fn bytes(&self, req: reqwest::RequestBuilder) -> Result<(String, Vec<u8>), HubError> {
+    async fn bytes(
+        &self,
+        req: reqwest::RequestBuilder,
+        limit: usize,
+    ) -> Result<(String, Vec<u8>), HubError> {
         let res = self.answered(req).await?;
         let mime = res
             .headers()
@@ -734,7 +792,7 @@ impl HubClient {
             .and_then(|v| v.to_str().ok())
             .unwrap_or("application/octet-stream")
             .to_string();
-        Ok((mime, res.bytes().await.map_err(classify)?.to_vec()))
+        Ok((mime, limited(res, limit).await?))
     }
 
     /// Answers a card: `approve`, `deny` or `detail` (with `text`). A card answered first
@@ -824,12 +882,80 @@ fn cursor(db: &mut Db, key: &str) -> Result<i64, Error> {
         .unwrap_or(0))
 }
 
+fn select_sync_hub(db: &mut Db, hub: &str) -> Result<(), Error> {
+    if hub.is_empty() {
+        return Err(Error::Invalid(
+            "The hub did not identify its database.".into(),
+        ));
+    }
+    let valid_cursor = |key| -> Result<bool, Error> {
+        Ok(db
+            .sync_state(key)?
+            .is_some_and(|s| s.parse::<i64>().is_ok_and(|v| v >= 0 && s == v.to_string())))
+    };
+    if db.sync_state(HUB_DB)?.as_deref() != Some(hub)
+        || !valid_cursor(PUSHED)?
+        || !valid_cursor(PULLED)?
+    {
+        // A crash between separate writes could leave the new identity with
+        // an old cursor, permanently skipping local changes or remote rows.
+        db.conn.execute(
+            "INSERT INTO settings (key, value) VALUES (?1, ?2), (?3, '0'), (?4, '0')
+             ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+            rusqlite::params![HUB_DB, hub, PUSHED, PULLED],
+        )?;
+    }
+    Ok(())
+}
+
+fn commit_sync_page(
+    db: &mut Db,
+    hub: &str,
+    reply_hub: &str,
+    rows: &[pulse_types::SyncRow],
+    since: i64,
+    (key, previous, next): (&str, i64, i64),
+) -> Result<pulse_types::ApplyReport, Error> {
+    let changed = || Error::Invalid("Sync changed while waiting for the hub. Retry sync.".into());
+    if hub != reply_hub
+        || next < previous
+        || (key == PULLED && next == previous && !rows.is_empty())
+    {
+        return Err(changed());
+    }
+    db.sync_apply_with_checkpoint(rows, hub, since, |tx| {
+        // A background worker may have synced or switched hubs in the meantime.
+        let updated = tx.execute(
+            "UPDATE settings SET value = ?1 WHERE key = ?2 AND value = ?3
+             AND (SELECT value FROM settings WHERE key = ?4) = ?5",
+            rusqlite::params![next.to_string(), key, previous.to_string(), HUB_DB, hub],
+        )?;
+        if updated != 1 {
+            return Err(changed());
+        }
+        Ok(())
+    })
+}
+
 /// A settings key that might hold a secret. Such keys never leave the phone, and the hub
 /// refuses them too. Secrets live in Keystore, so this is a second line of defence.
 pub fn is_secret_key(k: &str) -> bool {
-    let k = k.to_ascii_lowercase();
+    // Dotted, hyphenated and snake_case settings must follow the same rule.
+    let k: String = k
+        .chars()
+        .filter(char::is_ascii_alphanumeric)
+        .map(|c| c.to_ascii_lowercase())
+        .collect();
     [
-        "password", "secret", "token", "apikey", "api_key", "private",
+        "password",
+        "passphrase",
+        "secret",
+        "token",
+        "apikey",
+        "private",
+        "authorization",
+        "cookie",
+        "credential",
     ]
     .iter()
     .any(|w| k.contains(w))
@@ -876,14 +1002,7 @@ pub async fn hub_sync(db: &Mutex<Db>, c: &HubClient) -> Result<HubSyncReport, Hu
         }));
     }
     let hub = h.hub_db_id;
-    if with(db, |d| d.sync_state(HUB_DB))?.as_deref() != Some(hub.as_str()) {
-        // New hub database (first pairing, or the hub was reset): start both directions over.
-        with(db, |d| {
-            d.set_sync_state(HUB_DB, &hub)?;
-            d.set_sync_state(PUSHED, "0")?;
-            d.set_sync_state(PULLED, "0")
-        })?;
-    }
+    with(db, |d| select_sync_hub(d, &hub))?;
     loop {
         let (pushed, pulled, b): (i64, i64, SyncBatch) = with(db, |d| {
             let (p, q) = (cursor(d, PUSHED)?, cursor(d, PULLED)?);
@@ -896,8 +1015,14 @@ pub async fn hub_sync(db: &Mutex<Db>, c: &HubClient) -> Result<HubSyncReport, Hu
             })
             .await?;
         with(db, |d| {
-            d.sync_apply(&reply.kept, &hub, pushed)?;
-            d.set_sync_state(PUSHED, &b.upto.to_string())
+            commit_sync_page(
+                d,
+                &hub,
+                &reply.hub_db_id,
+                &reply.kept,
+                pushed,
+                (PUSHED, pushed, b.upto),
+            )
         })?;
         r.pushed += b.rows.len() as u32;
         r.conflicts += reply.conflicts;
@@ -908,11 +1033,21 @@ pub async fn hub_sync(db: &Mutex<Db>, c: &HubClient) -> Result<HubSyncReport, Hu
     loop {
         let pulled = with(db, |d| cursor(d, PULLED))?;
         let reply = c.pull(pulled, PAGE).await?;
+        if reply.batch.more && reply.batch.upto <= pulled {
+            return Err(HubError::Invalid(
+                "The hub returned a stalled sync page.".into(),
+            ));
+        }
         let rep = with(db, |d| {
             let pushed = cursor(d, PUSHED)?;
-            let rep = d.sync_apply(&reply.batch.rows, &hub, pushed)?;
-            d.set_sync_state(PULLED, &reply.batch.upto.to_string())?;
-            Ok(rep)
+            commit_sync_page(
+                d,
+                &hub,
+                &reply.hub_db_id,
+                &reply.batch.rows,
+                pushed,
+                (PULLED, pulled, reply.batch.upto),
+            )
         })?;
         r.pulled += rep.applied + rep.merged;
         r.conflicts += rep.conflicts;
@@ -924,8 +1059,104 @@ pub async fn hub_sync(db: &Mutex<Db>, c: &HubClient) -> Result<HubSyncReport, Hu
 }
 
 #[cfg(test)]
+mod sync_page_tests {
+    use super::*;
+
+    #[test]
+    fn a_hub_switch_resets_both_cursors_or_neither() {
+        let mut d = Db::open_in_memory().unwrap();
+        select_sync_hub(&mut d, "first").unwrap();
+        d.set_sync_state(PUSHED, "10").unwrap();
+        d.set_sync_state(PULLED, "20").unwrap();
+        d.conn
+            .execute_batch(
+                "CREATE TEMP TRIGGER fail_reset BEFORE UPDATE OF value ON settings
+             WHEN NEW.key = 'sync.pulled' BEGIN SELECT RAISE(ABORT, 'interrupted'); END;",
+            )
+            .unwrap();
+        assert!(select_sync_hub(&mut d, "second").is_err());
+        assert_eq!(d.sync_state(HUB_DB).unwrap().as_deref(), Some("first"));
+        assert_eq!(cursor(&mut d, PUSHED).unwrap(), 10);
+        assert_eq!(cursor(&mut d, PULLED).unwrap(), 20);
+        d.conn.execute_batch("DROP TRIGGER fail_reset").unwrap();
+        select_sync_hub(&mut d, "second").unwrap();
+        assert_eq!(cursor(&mut d, PUSHED).unwrap(), 0);
+        assert_eq!(cursor(&mut d, PULLED).unwrap(), 0);
+    }
+
+    #[test]
+    fn rejected_or_stale_pages_do_not_advance_the_cursor() {
+        let mut d = Db::open_in_memory().unwrap();
+        select_sync_hub(&mut d, "hub").unwrap();
+        let bad = pulse_types::SyncRow {
+            entity: "settings".into(),
+            id: "ignored".into(),
+            source: "ui".into(),
+            row: Default::default(),
+        };
+        assert!(commit_sync_page(&mut d, "hub", "hub", &[bad], 0, (PULLED, 0, 5)).is_err());
+        assert_eq!(cursor(&mut d, PULLED).unwrap(), 0);
+        assert!(commit_sync_page(&mut d, "hub", "other", &[], 0, (PUSHED, 0, 5)).is_err());
+        assert_eq!(cursor(&mut d, PUSHED).unwrap(), 0);
+        commit_sync_page(&mut d, "hub", "hub", &[], 0, (PULLED, 0, 5)).unwrap();
+        assert!(commit_sync_page(&mut d, "hub", "hub", &[], 0, (PULLED, 0, 2)).is_err());
+        assert!(commit_sync_page(&mut d, "hub", "hub", &[], 0, (PULLED, 5, 4)).is_err());
+        assert_eq!(cursor(&mut d, PULLED).unwrap(), 5);
+        select_sync_hub(&mut d, "other").unwrap();
+        assert!(commit_sync_page(&mut d, "hub", "hub", &[], 0, (PULLED, 0, 2)).is_err());
+        assert_eq!(cursor(&mut d, PULLED).unwrap(), 0);
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn event_limit_is_per_frame_and_independent_of_chunk_boundaries() {
+        for sep in ["\n\n", "\r\n\r\n"] {
+            let frame = format!("data: a{sep}");
+            let two = frame.repeat(2);
+            for split in 0..frame.len() {
+                assert_eq!(event_end(&two.as_bytes()[..split], 0, 7).unwrap(), None);
+                assert_eq!(
+                    event_end(two.as_bytes(), split, 7).unwrap(),
+                    Some(frame.len())
+                );
+                assert!(event_end(two.as_bytes(), split, 6).is_err());
+            }
+        }
+        assert!(event_end(b"12345678901", 0, 7).is_err());
+    }
+
+    #[test]
+    fn credential_settings_are_local_regardless_of_separators() {
+        for name in [
+            "API-Key",
+            "api_key",
+            "provider.api.key",
+            "accessTOKEN",
+            "db.pass_phrase",
+            "session.cookie",
+            "authorization",
+            "PRIVATE_KEY",
+        ] {
+            assert!(is_secret_key(name), "{name}");
+        }
+        for name in ["theme", "calendar.id", "news.topics"] {
+            assert!(!is_secret_key(name), "{name}");
+        }
+    }
+
+    #[test]
+    fn pairing_debug_does_not_repeat_the_qr() {
+        let p = Pairing {
+            url: "private-url".into(),
+            code: "private-code".into(),
+            fingerprint: "private-pin".into(),
+        };
+        assert!(!format!("{p:?}").contains("private"));
+    }
 
     #[tokio::test]
     async fn a_stream_that_never_starts_gives_up() {

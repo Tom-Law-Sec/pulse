@@ -103,6 +103,7 @@ class WrenService : Service() {
     WrenCard.refresh(this)
     val dir = WrenNotify.dataDir(this)
     while (running) {
+      val generation = WrenNotify.generation(this)
       val token = WrenNotify.token(this)
       if (token == null || !WrenBridge.paired(dir)) break
       val r = JSONObject(WrenBridge.listen(dir, token, WrenNotify.lastId(this)))
@@ -114,8 +115,8 @@ class WrenService : Service() {
         status("Connected")
         backoff = 5_000L
         if (r.optBoolean("open")) continue // the stream is up; wait for messages next
-        WrenNotify.deliver(this, listOf(WrenMsg.from(r.getJSONObject("msg"))))
-        WrenCard.refresh(this)
+        WrenNotify.deliver(this, listOf(WrenMsg.from(r.getJSONObject("msg"))), generation)
+        WrenCard.refresh(this, generation)
         continue
       }
       when (r.optString("err")) {

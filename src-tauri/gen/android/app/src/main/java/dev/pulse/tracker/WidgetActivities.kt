@@ -294,7 +294,8 @@ class WidgetConfigActivity : Activity() {
       putInt(AppWidgetManager.OPTION_APPWIDGET_MAX_HEIGHT, h)
     }
     val (data, err) = Widgets.snapshot(this, cfg.days)
-    val views = WidgetRender(this, id, family, cfg, size).build(data, err)
+    // Omit actions entirely. A touch shield alone does not cover keyboard or accessibility input.
+    val views = WidgetRender(this, id, family, cfg, size, preview = true).build(data, err)
     preview.removeAllViews()
     val v = views.apply(applicationContext, preview)
     // The preview is a picture: taps on it must not write anything.

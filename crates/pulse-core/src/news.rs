@@ -93,8 +93,8 @@ pub const TOPICS: [(&str, &str, &[Feed]); 9] = [
                 &["bleepingcomputer.com"],
             ),
             (
-                "https://api.theregister.com/api/v1/article?orderBy=published&site_id=2&remapper=rss&query=tag:security",
-                &["theregister.com"],
+                "https://www.theguardian.com/technology/data-computer-security/rss",
+                GUARDIAN,
             ),
         ],
     ),
@@ -116,6 +116,8 @@ const SKY: &[&str] = &["news.sky.com"];
 /// Chosen topics, comma separated, in the phone's local state.
 pub const TOPICS_KEY: &str = "news.topics";
 const MAX_BODY: usize = 2 * 1024 * 1024;
+const MAX_LINK: usize = 4096;
+const MAX_IN_FLIGHT: usize = TOPICS.len();
 /// Headlines per topic, shared between its feeds so one busy source can't fill the list.
 const PER_TOPIC: usize = 6;
 
@@ -128,17 +130,31 @@ pub fn known(keys: &[String]) -> Vec<String> {
         .collect()
 }
 
-fn allowed(link: &str, hosts: &[&str]) -> bool {
-    reqwest::Url::parse(link).is_ok_and(|u| {
-        u.scheme() == "https"
-            && u.username().is_empty()
-            && u.password().is_none()
-            && u.host_str().is_some_and(|h| {
-                hosts
-                    .iter()
-                    .any(|a| h == *a || h.strip_suffix(a).is_some_and(|p| p.ends_with('.')))
-            })
-    })
+fn plain_https(u: &reqwest::Url) -> bool {
+    u.scheme() == "https" && u.port().is_none() && u.username().is_empty() && u.password().is_none()
+}
+
+/// Pass the same normalized URL to the display and the browser.
+fn article_link(link: &str, hosts: &[&str]) -> Option<String> {
+    if link.len() > MAX_LINK {
+        return None;
+    }
+    let link = link.trim();
+    if link.contains('\\') || link.contains(char::is_control) {
+        return None;
+    }
+    let u = reqwest::Url::parse(link).ok()?;
+    let h = u.host_str()?;
+    (plain_https(&u)
+        && u.as_str().len() <= MAX_LINK
+        && hosts
+            .iter()
+            .any(|a| h == *a || h.strip_suffix(a).is_some_and(|p| p.ends_with('.'))))
+    .then(|| u.to_string())
+}
+
+fn same_site(from: &reqwest::Url, to: &reqwest::Url) -> bool {
+    plain_https(to) && from.origin() == to.origin()
 }
 
 fn entity(name: &str) -> Option<char> {
@@ -158,31 +174,46 @@ fn entity(name: &str) -> Option<char> {
 /// The first few `<item>`s of one feed. Anything malformed ends the reading there.
 fn parse(topic: &str, hosts: &[&str], max: usize, body: &str) -> Vec<NewsItem> {
     let mut r = quick_xml::Reader::from_str(body);
-    let (mut out, mut in_item, mut tag) = (Vec::new(), false, String::new());
+    let (mut out, mut depth, mut item_depth, mut tag) = (Vec::new(), 0, None, String::new());
     let [mut title, mut link, mut date] = [const { String::new() }; 3];
     while out.len() < max {
         let text = match r.read_event() {
             Ok(Event::Start(e)) => {
-                tag = e.name().as_ref().to_string();
-                if tag == "item" {
-                    in_item = true;
+                depth += 1;
+                if depth > 64 {
+                    break;
+                }
+                tag.clear();
+                if item_depth.is_none() && e.name().as_ref() == "item" {
+                    item_depth = Some(depth);
                     title.clear();
                     link.clear();
                     date.clear();
+                } else if item_depth == Some(depth - 1) {
+                    tag = e.name().as_ref().to_string();
                 }
                 continue;
             }
             Ok(Event::End(e)) => {
                 tag.clear();
-                if e.name().as_ref() == "item" {
-                    in_item = false;
-                    let t: String = title.split_whitespace().collect::<Vec<_>>().join(" ");
+                let end_item = item_depth == Some(depth) && e.name().as_ref() == "item";
+                depth -= 1;
+                if end_item {
+                    item_depth = None;
+                    let t: String = title
+                        .split_whitespace()
+                        .take(200)
+                        .collect::<Vec<_>>()
+                        .join(" ");
                     let t: String = t.chars().filter(|c| !c.is_control()).take(200).collect();
-                    if !t.is_empty() && allowed(link.trim(), hosts) {
+                    if !t.is_empty()
+                        && let Some(url) = article_link(&link, hosts)
+                        && !out.iter().any(|i: &NewsItem| i.link == url)
+                    {
                         out.push(NewsItem {
                             topic: topic.into(),
                             title: t,
-                            link: link.trim().into(),
+                            link: url,
                             published: DateTime::parse_from_rfc2822(date.trim())
                                 .ok()
                                 .map(|d| d.with_timezone(&Utc).to_rfc3339()),
@@ -195,32 +226,25 @@ fn parse(topic: &str, hosts: &[&str], max: usize, body: &str) -> Vec<NewsItem> {
             Ok(Event::CData(t)) => t.to_string(),
             Ok(Event::GeneralRef(e)) => entity(&e).map(String::from).unwrap_or_default(),
             Ok(Event::Eof) | Err(_) => break,
+            Ok(Event::DocType(_)) => break,
             Ok(_) => continue,
         };
-        if in_item {
-            match tag.as_str() {
-                "title" => title.push_str(&text),
-                "link" => link.push_str(&text),
-                "pubDate" => date.push_str(&text),
-                _ => {}
-            }
+        match tag.as_str() {
+            "title" if title.len() < 2048 => title.extend(text.chars().take(2048)),
+            "link" if link.len() <= MAX_LINK => link.extend(text.chars().take(MAX_LINK + 1)),
+            "pubDate" if date.len() < 128 => date.extend(text.chars().take(128)),
+            _ => {}
         }
     }
     out
 }
 
 async fn get(client: &reqwest::Client, url: &str) -> Option<String> {
-    let mut r = client.get(url).send().await.ok()?;
-    if !r.status().is_success() {
+    let response = client.get(url).send().await.ok()?;
+    if !response.status().is_success() {
         return None;
     }
-    let mut body = Vec::new();
-    while let Some(chunk) = r.chunk().await.ok()? {
-        if body.len() + chunk.len() > MAX_BODY {
-            return None;
-        }
-        body.extend_from_slice(&chunk);
-    }
+    let body = crate::http_body::read(response, MAX_BODY).await.ok()?;
     Some(String::from_utf8_lossy(&body).into_owned())
 }
 
@@ -232,7 +256,7 @@ pub async fn fetch(keys: &[String]) -> Result<Vec<NewsItem>, String> {
         .user_agent("Pulse")
         // Feeds don't move between sites; a redirect elsewhere is not followed.
         .redirect(reqwest::redirect::Policy::custom(|a| {
-            let same = a.previous().first().and_then(|u| u.host_str()) == a.url().host_str();
+            let same = a.previous().first().is_some_and(|u| same_site(u, a.url()));
             match same && a.previous().len() < 4 {
                 true => a.follow(),
                 false => a.stop(),
@@ -241,24 +265,46 @@ pub async fn fetch(keys: &[String]) -> Result<Vec<NewsItem>, String> {
         .build()
         .map_err(|_| "Couldn't start the news reader.")?;
     let chosen = known(keys);
-    // All at once: one slow site must not hold up the rest.
-    let mut tasks = Vec::new();
-    for (key, _, feeds) in TOPICS.iter().filter(|t| chosen.iter().any(|k| k == t.0)) {
-        for &(url, hosts) in *feeds {
-            let (client, max) = (client.clone(), PER_TOPIC.div_ceil(feeds.len()));
-            tasks.push(tokio::spawn(async move {
-                Some(parse(key, hosts, max, &get(&client, url).await?))
-            }));
-        }
-    }
-    let mut out: Vec<NewsItem> = Vec::new();
-    for task in tasks {
-        for item in task.await.ok().flatten().unwrap_or_default() {
-            if !out.iter().any(|o| o.link == item.link) {
-                out.push(item);
+    // Start one feed per topic first. Share a deadline and cancel pending work
+    // when the reader closes, instead of leaving detached requests behind.
+    let mut queue = Vec::new();
+    for (key, _, feeds) in TOPICS {
+        if chosen.iter().any(|k| k == key) {
+            for (rank, &(url, hosts)) in feeds.iter().enumerate() {
+                queue.push((rank, key, url, hosts, PER_TOPIC.div_ceil(feeds.len())));
             }
         }
     }
+    queue.sort_by_key(|feed| feed.0);
+    let mut pending = queue.into_iter().enumerate();
+    let mut tasks = tokio::task::JoinSet::new();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(12);
+    let mut pages = Vec::new();
+    while tokio::time::Instant::now() < deadline {
+        while tasks.len() < MAX_IN_FLIGHT {
+            let Some((index, (_, key, url, hosts, max))) = pending.next() else {
+                break;
+            };
+            let client = client.clone();
+            tasks.spawn(async move {
+                let body = get(&client, url).await?;
+                Some((index, parse(key, hosts, max, &body)))
+            });
+        }
+        let Ok(Some(task)) = tokio::time::timeout_at(deadline, tasks.join_next()).await else {
+            break;
+        };
+        if let Ok(Some(page)) = task {
+            pages.push(page);
+        }
+    }
+    pages.sort_by_key(|page| page.0);
+    let mut seen = std::collections::HashSet::new();
+    let mut out: Vec<_> = pages
+        .into_iter()
+        .flat_map(|(_, items)| items)
+        .filter(|item| seen.insert(item.link.clone()))
+        .collect();
     if out.is_empty() && !chosen.is_empty() {
         return Err("Couldn't get the news. Check your connection and try again.".into());
     }
@@ -270,11 +316,61 @@ pub async fn fetch(keys: &[String]) -> Result<Vec<NewsItem>, String> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn canonical_links_and_same_origin_redirects_only() {
+        assert_eq!(
+            article_link("HTTPS://WWW.BBC.COM:443/News", BBC).as_deref(),
+            Some("https://www.bbc.com/News")
+        );
+        for raw in [
+            "https://www.bbc.com:8080/a",
+            "https://someone@bbc.com/x",
+            "https://www.bbc.com.evil.example/a",
+            "https://www.bbc.com\\story",
+            "https://www.bbc.com/one\ntwo",
+        ] {
+            assert!(article_link(raw, BBC).is_none());
+        }
+        let url = |s: &str| reqwest::Url::parse(s).unwrap();
+        let source = url("https://news.example/a");
+        assert!(same_site(&source, &url("https://news.example/b")));
+        assert!(!same_site(&source, &url("http://news.example/b")));
+        assert!(!same_site(&source, &url("https://news.example:8443/b")));
+        assert!(!same_site(&source, &url("https://other.example/b")));
+        assert!(!same_site(&source, &url("https://user@news.example/b")));
+    }
+
+    #[test]
+    fn duplicate_or_oversize_items_do_not_spend_the_headline_quota() {
+        let xml = format!(
+            "<rss><item><title>A</title><link>https://bbc.com/a</link></item>
+            <item><title>A again</title><link>https://BBC.COM:443/a</link></item>
+            <item><title>Long</title><link>https://bbc.com/{}</link></item>
+            <item><title>B</title><link>https://bbc.com/b</link>
+            <image><title>Logo</title><link>https://bbc.com/logo</link></image></item></rss>",
+            "x".repeat(MAX_LINK)
+        );
+        let got = parse("world", BBC, 2, &xml);
+        assert_eq!(got.len(), 2);
+        assert_eq!(got[1].title, "B");
+        assert_eq!(got[1].link, "https://bbc.com/b");
+    }
+
+    #[test]
+    fn ignores_deeply_nested_items_and_document_types() {
+        let item = "<item><title>A</title><link>https://bbc.com/a</link></item>";
+        for prefix in ["<rss>".repeat(65), "<!DOCTYPE rss><rss>".to_string()] {
+            assert!(parse("uk", BBC, 2, &format!("{prefix}{item}")).is_empty());
+        }
+    }
+
     /// Run by hand (`--ignored`): every listed feed still answers with usable headlines.
     #[tokio::test]
     #[ignore = "needs the network"]
     async fn every_feed_has_headlines() {
         let client = reqwest::Client::builder()
+            .https_only(true)
+            .timeout(Duration::from_secs(12))
             .user_agent("Pulse")
             .redirect(reqwest::redirect::Policy::none())
             .build()

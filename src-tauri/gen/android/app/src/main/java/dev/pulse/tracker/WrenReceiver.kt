@@ -1,5 +1,6 @@
 package dev.pulse.tracker
 
+import android.app.KeyguardManager
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
@@ -19,11 +20,14 @@ class WrenReceiver : BroadcastReceiver() {
       WrenService.start(ctx)
       return
     }
+    val generation = intent.getLongExtra(NotificationPolicy.GENERATION, 0)
+    if (!WrenNotify.current(ctx, generation)) return
     if (action.startsWith(WrenCard.ACT)) {
       WrenCard.onAction(ctx, intent, goAsync()) // Approve / Deny / Reply on an approval card
       return
     }
     val what = action.removePrefix("dev.pulse.tracker.WREN_")
+    if (what !in listOf("done", "not_yet", "snooze", "reply")) return
     val m = WrenMsg(
       intent.getLongExtra("id", 0), intent.getStringExtra("kind") ?: "checkin",
       intent.getStringExtra("title") ?: "", intent.getStringExtra("body") ?: "",
@@ -34,9 +38,16 @@ class WrenReceiver : BroadcastReceiver() {
     val pending = goAsync()
     Thread {
       try {
+        val km = ctx.getSystemService(KeyguardManager::class.java)
+        if (!NotificationPolicy.awaitUnlock({ km.isDeviceLocked })) {
+          WrenNotify.post(ctx, m, "Nothing sent. Unlock the phone and try again.", generation, retry = true)
+          return@Thread
+        }
         val token = WrenNotify.token(ctx)
+        if (!WrenNotify.current(ctx, generation)) return@Thread
         val r = if (token == null) JSONObject().put("err", "auth")
           else JSONObject(WrenBridge.answer(WrenNotify.dataDir(ctx), token, m.id, what, reply))
+        if (!WrenNotify.current(ctx, generation)) return@Thread
         when {
           // shortcut: a failed answer is not queued; the buttons stay so it can be retried.
           !r.optBoolean("ok") -> {
@@ -49,20 +60,21 @@ class WrenReceiver : BroadcastReceiver() {
               else -> "(The hub could not take that. Open Pulse.)"
             }
             val sent = if (err == "unsure") "Maybe sent" else "Not sent"
-            WrenNotify.post(ctx, m, if (reply == null) why else "$sent: $reply\n$why", retry = true)
+            WrenNotify.post(ctx, m, if (reply == null) why else "$sent: $reply\n$why", generation, retry = true)
           }
-          what == "reply" -> WrenNotify.post(ctx, m, reply)
+          what == "reply" -> WrenNotify.post(ctx, m, reply, generation)
           what == "snooze" -> {
-            WrenNotify.cancel(ctx, m.id)
+            WrenNotify.cancel(ctx, m.id, generation)
             WorkManager.getInstance(ctx).enqueue(
               OneTimeWorkRequestBuilder<WrenRepostWorker>()
+                .addTag(WrenWork.SNOOZED)
                 .setInitialDelay(1, TimeUnit.HOURS)
                 .setInputData(workDataOf("id" to m.id, "kind" to m.kind, "title" to m.title, "body" to m.body,
-                  "conversation" to m.conversationId))
+                  "conversation" to m.conversationId, NotificationPolicy.GENERATION to generation))
                 .build()
             )
           }
-          else -> WrenNotify.cancel(ctx, m.id)
+          else -> WrenNotify.cancel(ctx, m.id, generation)
         }
       } finally {
         pending.finish()

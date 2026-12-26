@@ -33,43 +33,65 @@ pub fn News() -> impl IntoView {
     // None until read.
     let chosen = RwSignal::new(None::<Vec<String>>);
     let picking = RwSignal::new(false);
+    let saving = RwSignal::new(false);
+    let generation = RwSignal::new(0_u64);
     let items = RwSignal::new(None::<Result<Vec<NewsItem>, String>>);
     let load = move || {
+        generation.update(|v| *v += 1);
+        let expected = generation.get_untracked();
         items.set(None);
         spawn_local(async move {
-            items.set(Some(ipc::call0("news_feed").await));
+            let result = ipc::call0("news_feed").await;
+            if generation.try_get_untracked() == Some(expected) {
+                items.try_set(Some(result));
+            }
         });
     };
-    spawn_local(async move {
-        let saved = ipc::call0::<Vec<String>>("news_topics")
-            .await
-            .unwrap_or_default();
-        let any = !saved.is_empty();
-        chosen.set(Some(saved));
-        if any {
-            load();
-        }
-    });
+    let read = move || {
+        items.set(None);
+        spawn_local(async move {
+            match ipc::call0::<Vec<String>>("news_topics").await {
+                Ok(saved) => {
+                    let any = !saved.is_empty();
+                    if chosen.try_set(Some(saved)).is_some() {
+                        return;
+                    }
+                    if any {
+                        load();
+                    } else {
+                        picking.set(true);
+                    }
+                }
+                Err(e) => {
+                    items.try_set(Some(Err(e)));
+                }
+            }
+        });
+    };
+    read();
     let save = move |_| {
+        if saving.get_untracked() {
+            return;
+        }
+        saving.set(true);
+        generation.update(|v| *v += 1);
+        items.set(None);
         picking.set(false);
         let topics = chosen.get_untracked().unwrap_or_default();
         spawn_local(async move {
             let args = json!({ "topics": topics });
-            match ipc::call::<_, ()>("news_set_topics", &args).await {
+            let result = ipc::call::<_, ()>("news_set_topics", &args).await;
+            if saving.try_set(false).is_some() {
+                return;
+            }
+            match result {
                 Ok(()) => load(),
-                Err(e) => ctx.error(e),
+                Err(e) => {
+                    picking.set(true);
+                    ctx.error(e);
+                }
             }
         });
-    };
-    // Choosing: nothing saved yet, or "Topics" was pressed.
-    let fresh = RwSignal::new(true);
-    Effect::new(move |_| {
-        if items.with(Option::is_some) {
-            fresh.set(false);
-        }
-    });
-    let choosing = move || {
-        picking.get() || (fresh.get() && chosen.with(|c| c.as_ref().is_some_and(Vec::is_empty)))
     };
     let toggle = move |k: &'static str| {
         picking.set(true);
@@ -86,7 +108,7 @@ pub fn News() -> impl IntoView {
     view! {
         <section class="section">
             <h2 class="section-title">"News"</h2>
-            {move || if choosing() {
+            {move || if picking.get() {
                 view! {
                     <Card title="What are you interested in?">
                         <div class="stack">
@@ -99,7 +121,7 @@ pub fn News() -> impl IntoView {
                                         on_click=Callback::new(move |_| toggle(k))/> }
                                 }).collect_view()}
                             </div>
-                            <Button on_click=Callback::new(save)>"Save"</Button>
+                            <Button disabled=saving on_click=Callback::new(save)>"Save"</Button>
                         </div>
                     </Card>
                 }.into_any()
@@ -110,7 +132,9 @@ pub fn News() -> impl IntoView {
                         (_, None) => view! { <Loading rows=3/> }.into_any(),
                         (_, Some(Err(e))) => view! {
                             <p class="error-text" role="alert">{e}</p>
-                            <Button variant=Variant::Secondary on_click=Callback::new(move |_| load())>"Try again"</Button>
+                            <Button variant=Variant::Secondary on_click=Callback::new(move |_| {
+                                if chosen.with_untracked(Option::is_none) { read() } else { load() }
+                            })>"Try again"</Button>
                         }.into_any(),
                         (_, Some(Ok(v))) => view! {
                             <div class="list">
@@ -125,7 +149,8 @@ pub fn News() -> impl IntoView {
                             </div>
                         }.into_any(),
                     }}
-                    <Button variant=Variant::Ghost on_click=Callback::new(move |_| picking.set(true))>"Topics"</Button>
+                    <Button variant=Variant::Ghost disabled=Signal::derive(move || saving.get() || chosen.with(Option::is_none))
+                        on_click=Callback::new(move |_| picking.set(true))>"Topics"</Button>
                 }.into_any()
             }}
         </section>

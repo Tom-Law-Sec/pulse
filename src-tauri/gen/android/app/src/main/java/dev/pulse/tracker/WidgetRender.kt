@@ -72,6 +72,7 @@ class WidgetRender(
   private val family: WidgetFamily,
   private val cfg: WidgetConfig,
   options: Bundle,
+  private val preview: Boolean = false,
 ) {
   private val pal = Palette(ctx, cfg.theme, cfg.accent)
   private val density = ctx.resources.displayMetrics.density
@@ -128,7 +129,7 @@ class WidgetRender(
   // ---- taps ----
 
   /** Opens the app at `route`, through the non-exported trampoline. */
-  private fun go(route: String): PendingIntent = PendingIntent.getActivity(
+  private fun go(route: String): PendingIntent? = if (preview) null else PendingIntent.getActivity(
     ctx, 0,
     Intent(ctx, WidgetGoActivity::class.java)
       .setData(Uri.Builder().scheme("pulse-widget").authority("go").appendPath("$id").appendPath(route).build())
@@ -136,7 +137,7 @@ class WidgetRender(
     PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
   )
 
-  private fun tick(op: String, item: String, done: Boolean): PendingIntent = PendingIntent.getBroadcast(
+  private fun tick(op: String, item: String, done: Boolean): PendingIntent? = if (preview) null else PendingIntent.getBroadcast(
     ctx, 0,
     Intent(ctx, WidgetEvents::class.java).setData(
       Uri.Builder().scheme("pulse-widget").authority("tap").appendPath("$id").appendPath(op)
@@ -153,7 +154,7 @@ class WidgetRender(
     h.text(R.id.w_meta, meta, pal.muted)
     listOf(R.id.w_action, R.id.w_action2).zip(actions).forEach { (view, a) ->
       h.icon(view, a.first, pal.accent, a.second)
-      h.setOnClickPendingIntent(view, go(a.third))
+      go(a.third)?.let { h.setOnClickPendingIntent(view, it) }
     }
     add(h, 32f * scale)
   }
@@ -245,7 +246,7 @@ class WidgetRender(
     val strip = rv(R.layout.w_buttons)
     if (face) {
       val f = rv(R.layout.w_face)
-      f.setOnClickPendingIntent(R.id.w_item, go("chat"))
+      go("chat")?.let { f.setOnClickPendingIntent(R.id.w_item, it) }
       strip.addView(R.id.w_cells, f)
     }
     for ((icon, label, route) in list) {
@@ -254,7 +255,7 @@ class WidgetRender(
       b.icon(R.id.w_icon, icon, pal.accent, label)
       b.text(R.id.w_text, label)
       if (height < 90 || (width - 24) / list.size < 56) b.setViewVisibility(R.id.w_text, View.GONE)
-      b.setOnClickPendingIntent(R.id.w_item, go(route))
+      go(route)?.let { b.setOnClickPendingIntent(R.id.w_item, it) }
       strip.addView(R.id.w_cells, b)
     }
     add(strip, 44f)
@@ -322,7 +323,7 @@ class WidgetRender(
     if (data == null) {
       header("Pulse ${family.title}")
       note(if (err == "new") "Open Pulse once to start." else "Couldn't read your data. Tap to open Pulse.", pal.text)
-      root.setOnClickPendingIntent(android.R.id.background, go("today"))
+      go("today")?.let { root.setOnClickPendingIntent(android.R.id.background, it) }
       return root
     }
     today = data.getString("today")
@@ -337,7 +338,7 @@ class WidgetRender(
       WidgetFamily.CAPTURE -> capture()
       WidgetFamily.WREN -> wren(data)
     }
-    root.setOnClickPendingIntent(android.R.id.background, go(home))
+    go(home)?.let { root.setOnClickPendingIntent(android.R.id.background, it) }
     return root
   }
 
