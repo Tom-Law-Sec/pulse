@@ -43,6 +43,12 @@ Update the hub and executor together before enabling the picker.
 
 ## Import a multi-week workout programme
 
+In Pulse 0.1.18, the paired owner can also tap **Preview in Workouts**
+on a JSON attachment received from Wren or sent by the owner. The phone
+fetches the bytes and requires local confirmation. This gives Wren no
+additional file access. Its tool still requires an owner attachment.
+
+
 Attach a v1 JSON programme to an owner message and supply its first training
 date in local time. Wren gets the attachment ID from that message or
 `chat.files` and calls `workouts.import_program` with these arguments.

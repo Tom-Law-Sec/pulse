@@ -530,6 +530,9 @@ fn every_user_action_has_a_wren_tool() {
         ("program_save", "workouts.save_program"),
         ("program_file_confirm", "workouts.import_program"),
         ("program_file_preview", "workouts.import_program"),
+        // Wren previews attachments supplied by the owner. Only a paired human
+        // can choose an outgoing attachment to preview on their own phone.
+        ("program_file_chat", "workouts.import_program"),
         ("programme_status", "workouts.programmes"),
         ("programme_result", "workouts.record_result"),
         ("program_delete", "workouts.delete_programs"),
@@ -689,6 +692,10 @@ fn every_user_action_has_a_wren_tool() {
         ("news_feed", "headlines the phone reads itself"),
         ("backup_export", "file picker"),
         ("backup_pick", "file picker"),
+        (
+            "program_file_input",
+            "local file reader, Wren receives the owner attachment ID instead",
+        ),
         (
             "program_file_pick",
             "local file picker, Wren reads an attached chat file instead",
