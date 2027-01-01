@@ -10,8 +10,10 @@ use pulse_types::{
     BarcodeResult, Food, FoodData, MealInput, MealSlot, NutritionDay, NutritionTargets,
 };
 use std::sync::Mutex;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use tauri::{AppHandle, Manager, State};
+
+type Hit = (FoodData, String);
 
 /// Client-side limits for Open Food Facts (below its published ones).
 pub struct OffState {
@@ -19,7 +21,7 @@ pub struct OffState {
     searches: Mutex<RateLimiter>,
     // Only the most recent page. Selecting a search result shouldn't require
     // a second lookup, and unselected results never go into the database.
-    hits: Mutex<Vec<(FoodData, String)>>,
+    hits: Mutex<Vec<Hit>>,
 }
 
 impl Default for OffState {
@@ -44,6 +46,31 @@ fn acquire(m: &Mutex<RateLimiter>) -> Result<(), String> {
     m.lock()
         .map_err(|_| "internal error")?
         .try_acquire(Instant::now())
+        .map_err(|e| e.to_string())
+}
+
+// The hub only returns the selected fields from its Open Food Facts catalogue.
+// Keep that small record in the existing OFF cache, never an entire search page.
+fn catalogue_hit(food: FoodData) -> Option<Hit> {
+    let raw = serde_json::to_string(&food).ok()?;
+    Some((food, raw))
+}
+
+async fn fetch_product(app: &AppHandle, code: &str) -> Result<Option<Hit>, String> {
+    if let Ok(Some(hub)) = crate::hub_cmd::client(app)
+        && let Ok(Some(food)) = hub.food_lookup(code).await
+        && let Some(hit) = catalogue_hit(food)
+    {
+        return Ok(Some(hit));
+    }
+    let state = app.state::<OffState>();
+    client(app)?
+        .lookup(
+            code,
+            || acquire(&state.products).is_ok(),
+            || acquire(&state.searches).is_ok(),
+        )
+        .await
         .map_err(|e| e.to_string())
 }
 
@@ -72,32 +99,13 @@ pub async fn food_lookup(
             barcode: f.data.barcode.clone().unwrap_or(barcode),
         });
     }
-    let codes = lookup_codes(&barcode).map_err(|e| e.to_string())?;
-    let code = codes[0].clone();
+    let code = lookup_codes(&barcode).map_err(|e| e.to_string())?[0].clone();
     let state = app.state::<OffState>();
     let hit = (!refresh).then(|| state.hit(&barcode)).flatten();
     let fetched = if let Some(hit) = hit {
         Ok(Some(hit))
     } else {
-        let service = client(&app)?;
-        let mut result = Ok(None);
-        for candidate in codes {
-            if let Err(e) = acquire(&state.products) {
-                if cached.is_none() && candidate == code {
-                    return Err(e);
-                }
-                break;
-            }
-            result = service.product(&candidate).await;
-            if !matches!(result, Ok(None)) {
-                break;
-            }
-        }
-        if matches!(result, Ok(None)) && acquire(&state.searches).is_ok() {
-            service.search_barcode(&code).await
-        } else {
-            result
-        }
+        fetch_product(&app, &code).await
     };
     log::info!(
         "off lookup: {}",
@@ -128,7 +136,7 @@ pub async fn food_lookup(
             from_cache: true,
             barcode: code,
         }),
-        Err(e) => Err(e.to_string()),
+        Err(e) => Err(e),
     }
 }
 
@@ -138,7 +146,7 @@ pub fn food_search_local(db: State<'_, DbState>, q: String) -> Result<Vec<Food>,
 }
 
 impl OffState {
-    fn hit(&self, barcode: &str) -> Option<(FoodData, String)> {
+    fn hit(&self, barcode: &str) -> Option<Hit> {
         let hits = self.hits.lock().ok()?;
         barcode_variants(barcode).iter().find_map(|code| {
             hits.iter()
@@ -154,14 +162,51 @@ pub fn food_search_uk(q: String) -> Vec<FoodData> {
     pulse_core::uk_foods::search(&q, 6)
 }
 
+fn extend_page(page: &mut Vec<Hit>, hits: impl IntoIterator<Item = Hit>) {
+    for (food, raw) in hits {
+        if page.len() >= 20 {
+            break;
+        }
+        let Some(code) = food.barcode.as_deref() else {
+            continue;
+        };
+        let aliases = barcode_variants(code);
+        if !page
+            .iter()
+            .any(|(f, _)| f.barcode.as_ref().is_some_and(|s| aliases.contains(s)))
+        {
+            page.push((food, raw));
+        }
+    }
+}
+
+async fn search_off(app: &AppHandle, q: &str) -> Result<Vec<Hit>, String> {
+    acquire(&app.state::<OffState>().searches)?;
+    client(app)?.search(q).await.map_err(|e| e.to_string())
+}
+
 /// Explicit search only. Only a selected result is persisted.
 #[tauri::command(rename_all = "snake_case")]
 pub async fn food_search_online(app: AppHandle, q: String) -> Result<Vec<FoodData>, String> {
     if q.trim().chars().count() < 2 {
         return Err("Type at least 2 characters.".into());
     }
-    acquire(&app.state::<OffState>().searches)?;
-    let r = client(&app)?.search(&q).await.map_err(|e| e.to_string())?;
+    let mut r = Vec::new();
+    if let Ok(Some(hub)) = crate::hub_cmd::client(&app)
+        && let Ok(foods) = hub.food_search(&q).await
+    {
+        extend_page(&mut r, foods.into_iter().filter_map(catalogue_hit));
+    }
+    // Supplement a short UK list with imported products. An unavailable or
+    // throttled public index must never hide an already usable answer.
+    if r.is_empty() {
+        extend_page(&mut r, search_off(&app, &q).await?);
+    } else if r.len() < 6
+        && let Ok(Ok(extra)) =
+            tokio::time::timeout(Duration::from_secs(2), search_off(&app, &q)).await
+    {
+        extend_page(&mut r, extra);
+    }
     log::info!("off search: {} results", r.len());
     let foods = r.iter().map(|(f, _)| f.clone()).collect();
     if let Ok(mut hits) = app.state::<OffState>().hits.lock() {
@@ -266,6 +311,31 @@ pub async fn barcode_scan(app: tauri::AppHandle) -> Result<Option<String>, Strin
     })
     .await
     .map_err(|e| e.to_string())?
+}
+
+#[test]
+fn catalogue_results_stay_first_and_pack_aliases_collapse() {
+    let item = |code: &str, name: &str| {
+        catalogue_hit(FoodData {
+            barcode: Some(code.to_owned()),
+            name: name.to_owned(),
+            brand: None,
+            serving_g: None,
+            per_100g: Default::default(),
+        })
+        .unwrap()
+    };
+    let mut page = vec![item("5025840005294", "Strawberry pouch")];
+    extend_page(
+        &mut page,
+        [
+            item("05025840005294", "Strawberry quark"),
+            item("5025840005256", "Strawberry pot"),
+        ],
+    );
+    assert_eq!(page.len(), 2);
+    assert_eq!(page[0].0.name, "Strawberry pouch");
+    assert_eq!(page[1].0.name, "Strawberry pot");
 }
 
 #[test]

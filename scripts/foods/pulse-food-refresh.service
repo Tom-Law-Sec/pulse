@@ -1,0 +1,16 @@
+[Unit]
+Description=Refresh Pulse Open Food Facts catalogue
+StartLimitIntervalSec=6h
+StartLimitBurst=3
+
+[Service]
+Type=oneshot
+UMask=0077
+Nice=12
+IOSchedulingClass=idle
+MemoryMax=1G
+NoNewPrivileges=yes
+TimeoutStartSec=90min
+ExecStart=/usr/bin/python3 -B %h/.local/share/pulse-food/catalogue.py %h/.local/share/pulse-food
+Restart=on-failure
+RestartSec=45min

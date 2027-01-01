@@ -1,0 +1,10 @@
+[Unit]
+Description=Daily Pulse barcode updates
+
+[Timer]
+OnCalendar=*-*-* 09:00:00 UTC
+Persistent=true
+RandomizedDelaySec=10min
+
+[Install]
+WantedBy=timers.target

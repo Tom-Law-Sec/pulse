@@ -564,3 +564,101 @@ async fn silent_connections_are_closed_and_streams_are_not() {
     let m = tokio::time::timeout(Duration::from_secs(10), s.next()).await;
     assert_eq!(m.unwrap().unwrap().title, "Still open");
 }
+
+#[tokio::test]
+async fn catalogue_is_phone_only_and_exact() {
+    let dir = tmp("catalogue");
+    let path = dir.join("catalogue.sqlite");
+    {
+        let c = rusqlite::Connection::open(&path).unwrap();
+        c.execute_batch("CREATE TABLE products(code TEXT PRIMARY KEY, name, brand, kcal, protein, fat, carbs, sugar, salt, serving, uk);
+            CREATE VIRTUAL TABLE names USING fts5(code UNINDEXED,terms);
+            INSERT INTO products VALUES ('5025840005294','Strawberry Protein Pouch','Graham''s',83,12.4,0.4,7.5,NULL,NULL,200,2);
+            INSERT INTO names VALUES ('5025840005294','Grahams strawberry protein pouch');").unwrap();
+    }
+    let r = start_with(Paths { dir }, |mut h| {
+        h.food_catalogue = Some(path.clone());
+        h
+    })
+    .await;
+    let guest = HubClient::new(&r.url, &r.fp, None).unwrap();
+    assert_eq!(
+        guest.food_lookup("5025840005294").await,
+        Err(HubError::Auth)
+    );
+    assert_eq!(guest.food_search("strawberry").await, Err(HubError::Auth));
+    let (_, client) = paired(&r).await;
+    let pouch = client.food_lookup("05025840005294").await.unwrap().unwrap();
+    assert_eq!(pouch.per_100g.protein, Some(12.4));
+    assert_eq!(pouch.serving_g, Some(200.));
+    assert!(client.food_lookup("5025840005256").await.unwrap().is_none());
+    assert_eq!(
+        client.food_search("Graham’s strawb").await.unwrap(),
+        vec![pouch]
+    );
+    assert!(client.food_search("\" OR *").await.unwrap().is_empty());
+    assert!(
+        r.hub
+            .db
+            .lock()
+            .unwrap()
+            .food_by_barcode("5025840005294")
+            .unwrap()
+            .is_none()
+    );
+    std::fs::remove_file(path).unwrap();
+    assert_eq!(
+        client.food_lookup("5025840005294").await,
+        Err(HubError::Http(503))
+    );
+}
+
+#[tokio::test]
+#[ignore = "requires a local Open Food Facts catalogue"]
+async fn live_food_catalogue() {
+    let path = PathBuf::from(std::env::var_os("PULSE_TEST_CATALOGUE").unwrap());
+    let r = start_with(
+        Paths {
+            dir: tmp("live-food"),
+        },
+        |mut h| {
+            h.food_catalogue = Some(path);
+            h
+        },
+    )
+    .await;
+    let (_, client) = paired(&r).await;
+    let pouch = client.food_lookup("5025840005294").await.unwrap().unwrap();
+    assert!(pouch.name.contains("Pouch"));
+    assert_eq!(pouch.serving_g, Some(200.0));
+    assert_eq!(pouch.per_100g.protein, Some(12.4));
+    assert_eq!(
+        client
+            .food_search("Graham's strawberry protein pouch")
+            .await
+            .unwrap()[0],
+        pouch
+    );
+    for term in [
+        "Tesco",
+        "Sainsbury's",
+        "Morrisons",
+        "Asda",
+        "Lidl",
+        "Aldi",
+        "Waitrose",
+        "Iceland",
+        "Ocado",
+        "Co-op",
+        "Marks Spencer",
+    ] {
+        let page = client.food_search(term).await.unwrap();
+        let product = &page[0];
+        let exact = client
+            .food_lookup(product.barcode.as_deref().unwrap())
+            .await
+            .unwrap();
+        assert_eq!(exact.as_ref(), Some(product));
+        println!("{term}: {} results, exact lookup verified", page.len());
+    }
+}

@@ -338,7 +338,46 @@ impl OffClient {
                 return Err(OffError::BadResponse);
             }
         }
-        Ok(parse_product(p, &code).map(|f| (f, p.to_string())))
+        let Some(food) = parse_product(p, &code) else {
+            return Ok(None);
+        };
+        let food = crate::validate_food(&food).map_err(|_| OffError::BadResponse)?;
+        Ok(Some((food, p.to_string())))
+    }
+
+    /// Ask the separate exact-match index even if the primary API failed.
+    /// Never spend a product or search request without its own quota.
+    pub async fn lookup(
+        &self,
+        barcode: &str,
+        allow_product: impl Fn() -> bool,
+        allow_search: impl Fn() -> bool,
+    ) -> Result<Option<(FoodData, String)>, OffError> {
+        let codes = lookup_codes(barcode)?;
+        let mut result = Ok(None);
+        for candidate in &codes {
+            if !allow_product() {
+                result = Err(OffError::RateLimited);
+                break;
+            }
+            result = self.product(candidate).await;
+            match result {
+                Ok(Some(_)) => return result,
+                Ok(None) => {}
+                Err(_) => break,
+            }
+        }
+        if allow_search() {
+            match self.search_barcode(&codes[0]).await {
+                Ok(Some(hit)) => return Ok(Some(hit)),
+                // An unavailable product service plus an index miss is
+                // inconclusive. Keep the error so the phone can offer retry.
+                Ok(None) => {}
+                Err(e) if result.is_ok() => return Err(e),
+                Err(_) => {}
+            }
+        }
+        result
     }
 
     /// Secondary index for a scan that missed the product catalogue. A fuzzy
@@ -407,7 +446,8 @@ impl OffClient {
             .filter_map(|p| {
                 let code = p.get("code").and_then(Value::as_str)?;
                 let code = normalise_barcode(code).ok()?;
-                parse_product(p, &code).map(|f| (f, p.to_string()))
+                let food = crate::validate_food(&parse_product(p, &code)?).ok()?;
+                Some((food, p.to_string()))
             })
             .take(20)
             .collect())

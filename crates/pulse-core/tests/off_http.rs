@@ -296,6 +296,46 @@ async fn live_uk_supermarket_products() {
 }
 
 #[tokio::test]
+async fn unavailable_product_api_still_checks_the_index_with_its_own_quota() {
+    let s = MockServer::start().await;
+    let code = "5025840005294";
+    Mock::given(method("GET"))
+        .and(path(format!("/api/v2/product/{code}")))
+        .respond_with(ResponseTemplate::new(503))
+        .expect(2)
+        .mount(&s)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/search"))
+        .and(query_param("q", code))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"hits":[
+            {"code":"5025840005256","product_name":"Strawberry pot"},
+            {"code":code,"product_name":"Strawberry pouch","nutriments":{"proteins_100g":12.4}}
+        ]})))
+        .expect(2)
+        .mount(&s)
+        .await;
+    let c = client(&s);
+    for product_quota in [true, false] {
+        let (food, _) = c
+            .lookup(code, || product_quota, || true)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(food.barcode.as_deref(), Some(code));
+        assert_eq!(food.per_100g.protein, Some(12.4));
+    }
+    assert_eq!(
+        c.lookup(code, || true, || false).await,
+        Err(OffError::RateLimited)
+    );
+    assert_eq!(
+        c.lookup("0241", || true, || true).await,
+        Err(OffError::BadBarcode)
+    );
+}
+
+#[tokio::test]
 async fn fallback_index_requires_an_exact_pack_and_supports_array_brands() {
     let s = MockServer::start().await;
     Mock::given(method("GET")).and(path("/search"))

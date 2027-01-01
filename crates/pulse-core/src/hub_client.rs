@@ -4,7 +4,7 @@
 use crate::{Db, Error};
 use pulse_types::{
     ApprovalCard, ChatEntry, ChatFile, ChatHit, ChatLive, ChatModel, CloudProvider, Conversation,
-    ConversationNew, ConversationPatch, FinanceServer, HubHealth, PairReply, PairRequest,
+    ConversationNew, ConversationPatch, FinanceServer, FoodData, HubHealth, PairReply, PairRequest,
     PullReply, PushReply, PushRequest, RegenerateRequest, SendRequest, SyncBatch, WrenAnswer,
     WrenMessage,
 };
@@ -438,6 +438,20 @@ fn classify(e: reqwest::Error) -> HubError {
     }
 }
 
+/// Even the paired hub has to supply a real GTIN and valid per-100 g data.
+/// Only equivalent zero padding is allowed when answering a scan.
+fn checked_product(item: &FoodData, scan: Option<&str>) -> Result<FoodData, HubError> {
+    let mut food = crate::validate_food(item)?;
+    let invalid = || HubError::Invalid("Unexpected product barcode from the hub.".into());
+    let code = crate::off::normalise_barcode(food.barcode.as_deref().ok_or_else(invalid)?)
+        .map_err(|_| invalid())?;
+    if scan.is_some_and(|s| !crate::off::barcode_variants(s).contains(&code)) {
+        return Err(invalid());
+    }
+    food.barcode = Some(code);
+    Ok(food)
+}
+
 impl HubClient {
     pub fn new(url: &str, fp: &str, token: Option<String>) -> Result<Self, HubError> {
         let base = checked_endpoint(url, fp)?;
@@ -480,6 +494,14 @@ impl HubClient {
         &self,
         req: reqwest::RequestBuilder,
     ) -> Result<T, HubError> {
+        self.send_limited(req, PAGE_BYTES).await
+    }
+
+    async fn send_limited<T: serde::de::DeserializeOwned>(
+        &self,
+        req: reqwest::RequestBuilder,
+        max_bytes: usize,
+    ) -> Result<T, HubError> {
         let req = match &self.token {
             Some(t) => req.bearer_auth(t),
             None => req,
@@ -487,7 +509,7 @@ impl HubClient {
         let res = req.send().await.map_err(classify)?;
         match res.status().as_u16() {
             200 => {
-                let body = limited(res, PAGE_BYTES).await?;
+                let body = limited(res, max_bytes).await?;
                 serde_json::from_slice(&body).map_err(|_| {
                     HubError::Invalid(
                         "The hub's answer couldn't be read. Update Pulse or the hub.".into(),
@@ -497,6 +519,39 @@ impl HubClient {
             401 | 403 => Err(HubError::Auth),
             s => Err(HubError::Http(s)),
         }
+    }
+
+    /// Optional catalogue on the paired hub. Keep queries out of URLs and
+    /// leave time for direct Open Food Facts fallback if the hub is offline.
+    pub async fn food_lookup(&self, barcode: &str) -> Result<Option<FoodData>, HubError> {
+        let code =
+            crate::off::normalise_barcode(barcode).map_err(|e| HubError::Invalid(e.to_string()))?;
+        let req = self
+            .http
+            .post(self.url("/v1/foods/lookup"))
+            .timeout(Duration::from_secs(2))
+            .json(&serde_json::json!({ "barcode": code }));
+        let item: Option<FoodData> = self.send_limited(req, 8 << 10).await?;
+        item.map(|food| checked_product(&food, Some(&code)))
+            .transpose()
+    }
+
+    pub async fn food_search(&self, q: &str) -> Result<Vec<FoodData>, HubError> {
+        let q = q.trim();
+        if q.chars().count() < 2 || q.len() > 512 {
+            return Ok(Vec::new());
+        }
+        let req = self
+            .http
+            .post(self.url("/v1/foods/search"))
+            .timeout(Duration::from_secs(2))
+            .json(&serde_json::json!({ "q": q }));
+        let page: Vec<FoodData> = self.send_limited(req, 128 << 10).await?;
+        Ok(page
+            .iter()
+            .take(20)
+            .filter_map(|f| checked_product(f, None).ok())
+            .collect())
     }
 
     pub async fn pair(&self, code: &str, device_name: &str) -> Result<PairReply, HubError> {
@@ -1129,6 +1184,31 @@ mod sync_page_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn catalogue_checks_the_exact_pack_and_nutrients() {
+        let pouch = "5025840005294";
+        let mut food = FoodData {
+            barcode: Some(pouch.into()),
+            name: "Strawberry protein pouch".into(),
+            brand: None,
+            serving_g: Some(200.0),
+            per_100g: Default::default(),
+        };
+        food.per_100g.protein = Some(12.4);
+        assert_eq!(
+            checked_product(&food, Some("05025840005294")).unwrap(),
+            food
+        );
+        assert!(checked_product(&food, Some("5025840005256")).is_err());
+        food.per_100g.protein = Some(124.0);
+        assert!(checked_product(&food, Some(pouch)).is_err());
+        food.per_100g.protein = None;
+        food.barcode = Some("5025840005295".into());
+        assert!(checked_product(&food, None).is_err());
+        food.barcode = None;
+        assert!(checked_product(&food, None).is_err());
+    }
 
     #[test]
     fn event_limit_is_per_frame_and_independent_of_chunk_boundaries() {

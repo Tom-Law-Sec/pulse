@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.19
+
+- Check the paired hub for exact barcode matches and UK food searches. Keep saved foods offline and fall back to Open Food Facts when needed.
+- Allow a second exact index to answer when the main product API fails.
+- Add an optional server-side Open Food Facts catalogue with daily updates. Keep the last working snapshot if a refresh fails.
+- Use the existing schema 10 for phone and hub.
+
 ## 0.1.18
 
 - Preview a JSON attachment directly from Wren chat before confirming in Workouts. The paired app fetches the original bytes with a 2 MiB limit.

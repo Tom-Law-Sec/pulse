@@ -16,6 +16,7 @@ mod cloud;
 pub mod conversations;
 pub mod events;
 pub mod files;
+mod foods;
 pub mod hermes;
 pub mod itinerary;
 pub mod monitor;
@@ -1053,6 +1054,7 @@ pub struct Hub {
     failures: AtomicU32,
     /// hub.db and devices.db on disk, for Wren's read-only query connection.
     pub files: Option<(PathBuf, PathBuf)>,
+    pub food_catalogue: Option<PathBuf>,
     pdf_worker: Option<PathBuf>,
     /// Wakes the CalDAV loop after Wren changes an event.
     pub caldav_kick: tokio::sync::Notify,
@@ -1091,6 +1093,7 @@ impl Hub {
             hub_db_id,
             failures: AtomicU32::new(0),
             files: None,
+            food_catalogue: None,
             pdf_worker: None,
             caldav_kick: tokio::sync::Notify::new(),
             quiet: None,
@@ -1542,6 +1545,14 @@ async fn in_time(
 pub fn router(hub: Arc<Hub>) -> Router {
     // Every route that takes a body sits behind the layer, so none is read without a token.
     let authed = chat_routes()
+        .route(
+            "/v1/foods/lookup",
+            post(foods::lookup).layer(DefaultBodyLimit::max(1024)),
+        )
+        .route(
+            "/v1/foods/search",
+            post(foods::search).layer(DefaultBodyLimit::max(2048)),
+        )
         .route("/v1/sync/push", post(push))
         .route("/v1/messages/{id}/answer", post(answer))
         .route("/v1/settings", post(settings))

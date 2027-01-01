@@ -4,13 +4,13 @@ Pulse is a local-first Android app for daily planning, habits, workouts, nutriti
 
 **[Download Pulse 0.1.7 for Android ARM64](https://github.com/Tom-Law-Sec/pulse/releases/download/v0.1.7/Pulse-0.1.7-arm64.apk)** · [Checksum and release notes](https://github.com/Tom-Law-Sec/pulse/releases/tag/v0.1.7)
 
-**[Pulse 0.1.18 for Android ARM64](https://github.com/Tom-Law-Sec/pulse/releases/tag/v0.1.18)** improves [programme imports](docs/PROGRAMMES.md). Preview JSON attachments directly from Wren chat or use either Android file reader. Install this prerelease over Pulse 0.1.9 through 0.1.17 or Pulse Preview 0.1.8. The original 0.1.7 app has separate local data.
+**[Pulse 0.1.19 for Android ARM64](https://github.com/Tom-Law-Sec/pulse/releases/tag/v0.1.19)** adds a [daily supermarket food catalogue](scripts/foods/README.md) for paired hubs. Install over Pulse 0.1.9 through 0.1.18 or Pulse Preview 0.1.8. The original 0.1.7 app has separate local data.
 
-**Sync** — Pulse 0.1.17 and 0.1.18 both use schema 10. If upgrading from an earlier version, back up your data and update the hub and all paired apps together. Older versions cannot open upgraded databases.
+**Sync** — Pulse 0.1.17 through 0.1.19 use schema 10. If upgrading from an earlier version, back up your data and update the hub and all paired apps together. Older versions cannot open upgraded databases.
 
 ## Food scanning
 
-Scan a linear barcode, GS1 Digital Link QR or GS1 Data Matrix. Pulse checks saved foods first. On a miss it sends the product code to [Open Food Facts](https://world.openfoodfacts.org/) and can check its search index for an exact match. A scanned link is never opened. Only submitting an online name search sends your search words.
+Scan a linear barcode, GS1 Digital Link QR or GS1 Data Matrix. Pulse checks saved foods first. For a new product it asks the paired hub for an exact match. If the hub is unavailable or has no match, Pulse sends the product code to [Open Food Facts](https://world.openfoodfacts.org/) and can check its search index for an exact match. A scanned link is never opened. Submitting an online name search sends the query to the paired hub and may also send it to Open Food Facts to supplement short result lists. Typing alone stays local.
 
 If the product is missing, search by name. Use a saved food, a similar product or one of 2,856 [UK reference foods](crates/pulse-core/data/cofid/README.md) to start your entry. Check the per-100 g values against the packet and save. Pulse remembers that barcode for future offline scans. Reference values are generic estimates and can differ from a branded product. Retailer-specific codes can also differ across shops. Confirm the name and pack before logging.
 
@@ -35,7 +35,7 @@ Home screen widgets, new in 0.1.11: [how to add and customise them](docs/WIDGETS
 Start with the [Linux setup guide](docs/SELF_HOSTING.md) for prerequisites. Use a regular account with systemd, Python 3, current stable Rust and build tools. Connect both devices to a private VPN using addresses in 100.64.0.0/10. Keep TCP 8870 off the public internet.
 
 ```sh
-git clone --branch v0.1.18 --depth 1 https://github.com/Tom-Law-Sec/pulse.git
+git clone --branch v0.1.19 --depth 1 https://github.com/Tom-Law-Sec/pulse.git
 cd pulse
 python3 scripts/pulse-server check
 python3 scripts/pulse-server install

@@ -738,7 +738,7 @@ pub fn FoodAddScreen(date: NaiveDate, meal_slot: MealSlot) -> impl IntoView {
                 <div class="stack">
                     <Button icon=icondata::LuScanBarcode busy=Signal::derive(move || busy.get()) on_click=Callback::new(move |_| scan())>"Scan with camera"</Button>
                     <TextField label="Barcode number" value=barcode inputmode="numeric" placeholder="EAN-13, EAN-8, UPC-A or UPC-E"
-                        hint="Or type the number under the barcode."/>
+                        hint="Or type the number below the bars. Paired phones check the hub first for new scans."/>
                     <Button variant=Variant::Secondary busy=Signal::derive(move || busy.get()) on_click=Callback::new(move |_| lookup(barcode.get_untracked()))>"Look up"</Button>
                 </div>
             </Card>

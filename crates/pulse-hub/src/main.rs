@@ -174,6 +174,7 @@ async fn run() {
                 )
                 .with_ops(execd, stop_flag)
                 .with_auto_approve(auto_approve);
+            hub.food_catalogue = std::env::var_os("PULSE_FOOD_DB").map(std::path::PathBuf::from);
             if let Some(q) = quiet {
                 let t = |s: &str| chrono::NaiveTime::parse_from_str(s.trim(), "%H:%M").ok();
                 let Some((from, to)) = q.split_once('-').and_then(|(a, b)| Some((t(a)?, t(b)?)))
